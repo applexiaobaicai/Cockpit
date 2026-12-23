@@ -1,0 +1,2050 @@
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import RichMarkdown, { ChatImage } from './RichMarkdown';
+import { Modal } from './Modal';
+import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
+
+const api = () => window.devdeck;
+const hasMultiConductors = () => typeof api()?.orchestrator?.conductors === 'function';
+
+interface Run {
+  id: string;
+  title: string;
+  project: string;
+  tool: string;
+  status: string;
+  sessionId: string | null;
+  pid: number | null;
+  startedAt: number;
+  endedAt: number | null;
+  result: string;
+  error: string;
+  source?: any;
+  parentId?: string | null;
+  rootId?: string;
+  conductorId?: string;
+  depth?: number;
+  callbackTargets?: string[];
+  callbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; woken?: boolean; wakeRunId?: string | null }[];
+  prompt?: string;
+  usage?: UsageInfo | null;
+}
+interface Attachment {
+  id?: string;
+  name?: string;
+  mime?: string;
+  size?: number;
+  kind?: string;
+  dataUrl?: string;
+  text?: string;
+  path?: string;
+  src?: string;
+  error?: string;
+}
+interface Msg {
+  id: string;
+  role: string;
+  text: string;
+  reasoning?: string;
+  attachments?: Attachment[];
+}
+interface CurUserMsg {
+  text: string;
+  attachments: Attachment[];
+}
+interface Props {
+  toast: (msg: string, err?: boolean) => void;
+  selected?: string | null;
+  onResume?: (items: { id: string; title?: string; dir?: string; agent?: string }[]) => void;
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  running: '运行中',
+  done: '已完成',
+  error: '失败',
+  aborted: '已中止',
+  interrupted: '已中断',
+  queued: '排队中',
+};
+
+function fmtElapsed(run: Run) {
+  const end = run.endedAt || Date.now();
+  const s = Math.max(0, Math.round((end - (run.startedAt || end)) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m${s % 60}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${m % 60}m`;
+}
+
+
+const AT_IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const AT_TEXT_EXTS = new Set([
+  'txt', 'text', 'md', 'markdown', 'json', 'jsonc', 'json5', 'xml', 'html', 'htm', 'xhtml',
+  'yaml', 'yml', 'toml', 'ini', 'conf', 'cfg', 'env', 'properties', 'csv', 'tsv', 'log',
+  'css', 'scss', 'sass', 'less', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'vue', 'svelte',
+  'py', 'java', 'kt', 'kts', 'scala', 'groovy', 'gradle', 'go', 'rs', 'c', 'h', 'cpp', 'cc',
+  'cxx', 'hpp', 'cs', 'php', 'rb', 'swift', 'm', 'mm', 'dart', 'lua', 'r', 'sql', 'graphql',
+  'gql', 'proto', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd', 'dockerfile', 'makefile',
+  'gitignore', 'editorconfig', 'diff', 'patch', 'tex', 'latex',
+]);
+
+function fmtSize(n?: number) {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+  return (v / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function RunUsage({ usage, running }: { usage?: UsageInfo | null; running?: boolean }) {
+  if (!usage) {
+    return (
+      <div className="orch-usage muted">
+        {running ? '用量统计中…（结束时解析日志）' : '暂无用量数据'}
+      </div>
+    );
+  }
+  return (
+    <div className="orch-usage" title={usageTip(usage)}>
+      <span className="usage-chip">缓存命中 <b>{fmtPct(usage.cacheHitRate)}</b></span>
+      <span className="usage-chip">上下文 <b>{fmtTokens(usage.contextTokens)}</b></span>
+      <span className="muted">
+        {usage.steps} 步 · 总计 {fmtTokens(usage.total)}
+        {fmtCost(usage.cost) ? ` · ${fmtCost(usage.cost)}` : ''}
+      </span>
+    </div>
+  );
+}
+
+function sameStrArr(a: string[], b: string[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameRuns(a: Run[], b: Run[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const sig = (r: Run) =>
+    [
+      r.id, r.status, r.title, r.result ? r.result.length : 0, r.error || '', r.endedAt || 0, r.pid || 0, r.sessionId || '',
+      r.usage
+        ? [r.usage.steps, r.usage.input, r.usage.output, r.usage.reasoning, r.usage.cacheRead, r.usage.cacheWrite, r.usage.total, r.usage.contextTokens, r.usage.cacheHitRate, r.usage.cost ?? ''].join(',')
+        : '',
+    ].join('|');
+  for (let i = 0; i < a.length; i++) if (sig(a[i]) !== sig(b[i])) return false;
+  return true;
+}
+
+function sameJson(a: any, b: any) {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+function readFileAsDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result || ''));
+    r.onerror = () => reject(new Error('读取文件失败'));
+    r.readAsDataURL(file);
+  });
+}
+
+function isTextLikeFile(file: File) {
+  const mime = String(file.type || '').toLowerCase();
+  const ext = (String(file.name || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
+  if (mime.startsWith('text/')) return true;
+  if (/^application\/(json|xml|javascript|x-yaml|yaml|x-sh|x-httpd-php|sql|graphql)$/.test(mime)) return true;
+  return AT_TEXT_EXTS.has(ext);
+}
+
+async function fileToAttachment(file: File): Promise<Attachment> {
+  const name = file.name || `粘贴图片-${Date.now()}.png`;
+  const mime = file.type || '';
+  const size = file.size || 0;
+  const id = 'att_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  if (mime.startsWith('image/') || AT_IMAGE_RE.test(name)) {
+    if (size > 12 * 1024 * 1024) throw new Error('图片超过 12MB 限制');
+    const dataUrl = await readFileAsDataURL(file);
+    return { id, name, mime: mime || 'image/png', size, kind: 'image', dataUrl };
+  }
+  if (isTextLikeFile(file)) {
+    if (size > 5 * 1024 * 1024) throw new Error('文本文件超过 5MB 限制');
+    const text = await file.text();
+    return { id, name, mime: mime || 'text/plain', size, kind: 'text', text };
+  }
+  if (size > 25 * 1024 * 1024) throw new Error('文件超过 25MB 限制');
+  let path = '';
+  try {
+    path = api()?.attach?.pathForFile?.(file) || (file as any).path || '';
+  } catch {
+    path = '';
+  }
+  if (path) return { id, name, mime, size, kind: 'file', path };
+  const dataUrl = await readFileAsDataURL(file);
+  return { id, name, mime, size, kind: 'file', dataUrl };
+}
+
+function AttachmentView({ items, onRemove }: { items: Attachment[]; onRemove?: (idx: number) => void }) {
+  if (!items || !items.length) return null;
+  return (
+    <div className="orch-attach-list">
+      {items.map((a, i) => {
+        const isImg = a.kind === 'image';
+        const src = a.dataUrl || a.src || '';
+        return (
+          <div key={a.id || i} className={'orch-attach-item' + (isImg ? ' is-image' : '')} title={a.name || ''}>
+            {isImg ? (
+              src ? (
+                <ChatImage src={src} alt={a.name || '图片'} caption="" />
+              ) : (
+                <span className="orch-attach-icon">🖼</span>
+              )
+            ) : (
+              <span className="orch-attach-icon">📄</span>
+            )}
+            <span className="orch-attach-name">{a.name || (isImg ? '图片' : '文件')}</span>
+            {!isImg && <span className="orch-attach-size">{fmtSize(a.size)}</span>}
+            {a.error && (
+              <span className="orch-attach-err" title={a.error}>
+                !
+              </span>
+            )}
+            {onRemove && (
+              <button type="button" className="orch-attach-x" title="移除" onClick={() => onRemove(i)}>
+                ×
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+
+type ComposerProps = {
+  onSend: (payload: { text: string; attachments: Attachment[] }) => Promise<boolean>;
+  toast: (msg: string, err?: boolean) => void;
+};
+
+const Composer = memo(function Composer({ onSend, toast }: ComposerProps) {
+  const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attaching, setAttaching] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [sending, setSending] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const addFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files || []).filter(Boolean);
+    if (!list.length) return;
+    setAttaching(true);
+    try {
+      const added: Attachment[] = [];
+      for (const f of list) {
+        try {
+          added.push(await fileToAttachment(f));
+        } catch (e: any) {
+          toast(`无法添加「${f.name || '文件'}」：${e?.message || e}`, true);
+        }
+      }
+      if (added.length) {
+        const remain = Math.max(0, 12 - attachments.length);
+        if (remain <= 0) {
+          toast('最多添加 12 个附件', true);
+        } else {
+          if (added.length > remain) toast('最多添加 12 个附件，已保留前面的', true);
+          setAttachments((prev) => [...prev, ...added.slice(0, remain)].slice(0, 12));
+        }
+      }
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const handlePaste = (e: any) => {
+    const files: File[] = [];
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (const it of Array.from(items) as any[]) {
+        if (it.kind === 'file') {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    }
+    if (!files.length && e.clipboardData?.files?.length) {
+      files.push(...(Array.from(e.clipboardData.files) as File[]));
+    }
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  };
+
+  const onDragOver = (e: any) => {
+    e.preventDefault();
+    if (e.dataTransfer?.types?.includes('Files')) setDragOver(true);
+  };
+  const onDragLeave = (e: any) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false);
+  };
+  const onDrop = (e: any) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []) as File[];
+    if (files.length) addFiles(files);
+  };
+
+  const send = async () => {
+    const text = input.trim();
+    if ((!text && attachments.length === 0) || sending || attaching) return;
+    const atts = attachments.slice();
+    setSending(true);
+    try {
+      const ok = await onSend({ text, attachments: atts });
+      if (ok) {
+        setInput('');
+        setAttachments([]);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      className={'orch-input-wrap' + (dragOver ? ' dragover' : '')}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {attachments.length > 0 && (
+        <div className="orch-attach-tray">
+          <AttachmentView
+            items={attachments}
+            onRemove={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+          />
+        </div>
+      )}
+      {attaching && <div className="orch-attach-hint">正在解析附件…</div>}
+      <div className="orch-input">
+        <textarea
+          value={input}
+          placeholder="给主 Agent 下指令，支持粘贴/拖拽图片和文件（也可点 📎 选择）…"
+          onChange={(e) => setInput(e.target.value)}
+          onPaste={handlePaste}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            if (files.length) addFiles(files);
+            e.currentTarget.value = '';
+          }}
+        />
+        <button
+          type="button"
+          className="btn orch-attach-btn"
+          title="添加图片或文件（支持粘贴、拖拽）"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          📎
+        </button>
+        <button
+          className="btn primary"
+          disabled={sending || attaching || (!input.trim() && attachments.length === 0)}
+          onClick={send}
+        >
+          {sending ? '发送中…' : '发送'}
+        </button>
+      </div>
+      {dragOver && <div className="orch-drop-mask">松开鼠标，添加图片或文件</div>}
+    </div>
+  );
+});
+
+function ThinkingBlock({
+  text,
+  active,
+  defaultOpen,
+}: {
+  text?: string;
+  active?: boolean;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (active && defaultOpen) setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  useEffect(() => {
+    if (open && active && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+  }, [text, open, active]);
+  if (!text || !text.trim()) return null;
+  return (
+    <div className={'orch-think' + (active ? ' active' : '') + (open ? ' open' : '')}>
+      <button type="button" className="orch-think-head" onClick={() => setOpen((v) => !v)} title="点击展开/收起思考过程">
+        <span className="orch-think-caret">{open ? '▾' : '▸'}</span>
+        <span>{active ? '思考中…' : '思考过程'}</span>
+        <span className="orch-think-meta">{text.length} 字</span>
+      </button>
+      {open && (
+        <div className="orch-think-body" ref={bodyRef}>
+          {text}
+          {active && <span className="orch-think-cursor">▍</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 推理内容做平滑逐字流式展示（模型/网关可能一次性灌出一大段 reasoning，Cusor 风格平滑吐出）
+function StreamingThinking({
+  text,
+  active,
+  onDrained,
+}: {
+  text: string;
+  active: boolean;
+  onDrained?: () => void;
+}) {
+  const [shown, setShown] = useState('');
+  const shownRef = useRef('');
+  const drainedRef = useRef(false);
+  const onDrainedRef = useRef(onDrained);
+  onDrainedRef.current = onDrained;
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const target = text || '';
+      const cur = shownRef.current;
+      if (cur.length < target.length) {
+        const remaining = target.length - cur.length;
+        const divisor = active ? 35 : 12;
+        const step = Math.max(1, Math.ceil(remaining / divisor));
+        const next = cur + target.slice(cur.length, cur.length + step);
+        shownRef.current = next;
+        setShown(next);
+        raf = requestAnimationFrame(tick);
+      } else if (!active && !drainedRef.current) {
+        drainedRef.current = true;
+        onDrainedRef.current && onDrainedRef.current();
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [text, active]);
+  if (!text && !shown) return null;
+  return <ThinkingBlock text={shown} active={active} defaultOpen={true} />;
+}
+
+const MessageRow = memo(
+  function MessageRow({ msg }: { msg: Msg }) {
+    const isCallback = msg.role === 'callback';
+    return (
+      <div className={'orch-msg ' + msg.role}>
+        {isCallback ? (
+          <div className="orch-cb-head">
+            <span className="orch-cb-badge">回归结果</span>
+            <span className="orch-cb-sub">{/^\[子任务回调\]/.test(msg.text) ? '子任务回调' : '子任务完成回调'}</span>
+          </div>
+        ) : (
+          <div className="orch-role">{msg.role === 'user' ? '你' : msg.role === 'system' ? '系统' : '主 Agent'}</div>
+        )}
+        <div className="orch-text">
+          {msg.role === 'user' ? (
+            msg.text
+          ) : (
+            <>
+              {msg.role === 'assistant' && msg.reasoning && <ThinkingBlock text={msg.reasoning} />}
+              <RichMarkdown text={msg.text} />
+            </>
+          )}
+          {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
+            <AttachmentView items={msg.attachments} />
+          )}
+        </div>
+      </div>
+    );
+  },
+  (a, b) => a.msg === b.msg
+);
+
+interface ConductorInfo {
+  id: string;
+  name: string;
+  createdAt?: number;
+  updatedAt?: number;
+  messageCount?: number;
+}
+interface ArchivedConductor {
+  id: string;
+  name: string;
+  createdAt?: number;
+  updatedAt?: number;
+  archivedAt?: number;
+  messageCount?: number;
+}
+interface StreamState {
+  runId: string;
+  active: boolean;
+  text: string;
+  reasoning: string;
+  error: string;
+  status?: string;
+  steps: string[];
+  startedAt: number;
+  images: any[];
+}
+
+export default function OrchestratorConsole({ toast, onResume }: Props) {
+  const [starting, setStarting] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [statusErr, setStatusErr] = useState('');
+  const [targets, setTargets] = useState<string[]>([]);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [messages, setMessages] = useState<Msg[]>([]);
+  const [conductors, setConductors] = useState<ConductorInfo[]>([]);
+  const [archived, setArchived] = useState<ArchivedConductor[]>([]);
+  const [showArchive, setShowArchive] = useState(false);
+  const [activeCid, setActiveCid] = useState('');
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [editingCid, setEditingCid] = useState<string | null>(null);
+  const [editingWhere, setEditingWhere] = useState<'tab' | 'list' | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const editCancelRef = useRef(false);
+  const activeCidRef = useRef('');
+  activeCidRef.current = activeCid;
+  const [streams, setStreams] = useState<Record<string, StreamState>>({});
+  const stream = activeCid ? streams[activeCid] || null : null;
+  const [nowTs, setNowTs] = useState(Date.now());
+
+  const [showLog, setShowLog] = useState<string | null>(null);
+  const [logText, setLogText] = useState('');
+
+  const [taskSrc, setTaskSrc] = useState('');
+
+  // 会话库（汇总所有项目的 OpenCode 会话）
+  const [sessList, setSessList] = useState<any[]>([]);
+  const [sessProject, setSessProject] = useState('');
+  const [sessSearch, setSessSearch] = useState('');
+  const [sessSel, setSessSel] = useState<any>(null);
+  const [sessErr, setSessErr] = useState('');
+  const [favIds, setFavIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    api()
+      .sessions.favList()
+      .then((l: any) => setFavIds(new Set(Array.isArray(l) ? l : [])))
+      .catch(() => {});
+    const off = api().sessions.onFavChanged((e: any) => {
+      if (e && e.id) {
+        setFavIds((prev) => {
+          const n = new Set(prev);
+          if (e.fav) n.add(e.id);
+          else n.delete(e.id);
+          return n;
+        });
+      }
+    });
+    return off;
+  }, []);
+
+  const toggleFav = async (id: string) => {
+    try {
+      await api().sessions.favToggle(id);
+    } catch (e: any) {
+      toast('收藏操作失败：' + (e?.message || e), true);
+    }
+  };
+  const delSess = async (s: any) => {
+    if (!window.confirm('删除会话「' + (s.title || s.id) + '」？该操作不可恢复。')) return;
+    try {
+      const r = await api().sessions.delete(s.id);
+      if (!r?.ok) {
+        toast('删除失败：' + (r?.error || ''), true);
+        return;
+      }
+      toast('已删除会话');
+      setSessSel((x: any) => (x && x.id === s.id ? null : x));
+      loadSessions();
+    } catch (e: any) {
+      toast('删除失败：' + (e?.message || e), true);
+    }
+  };
+
+  const loadSessions = useCallback(async (search?: string) => {
+    try {
+      const r = await api().sessions.list(search ?? sessSearch);
+      const nextSessions = Array.isArray(r?.sessions) ? r.sessions : [];
+      setSessList((prev) => (sameJson(prev, nextSessions) ? prev : nextSessions));
+      setSessErr(r?.error || '');
+    } catch (e: any) {
+      setSessErr(String(e?.message || e));
+    }
+  }, [sessSearch]);
+
+  const copySid = async (id: string) => {
+    try {
+      await api().clip.write(id);
+      toast('已复制会话ID：' + id);
+    } catch (e: any) {
+      toast('复制失败：' + (e?.message || e), true);
+    }
+  };
+
+  useEffect(() => {
+    const t = setTimeout(() => loadSessions(), 250);
+    return () => clearTimeout(t);
+  }, [sessSearch, loadSessions]);
+  useEffect(() => {
+    const t = setInterval(() => {
+      loadSessions();
+    }, 6000);
+    return () => clearInterval(t);
+  }, [loadSessions]);
+
+  // 模型设置
+  const [llmOpen, setLlmOpen] = useState(false);
+  const [providers, setProviders] = useState<any[]>([]);
+  const [llmCfg, setLlmCfg] = useState<any>({});
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [customModel, setCustomModel] = useState('');
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [llmTestMsg, setLlmTestMsg] = useState('');
+  const [llmSaving, setLlmSaving] = useState(false);
+  const [llmNotice, setLlmNotice] = useState('');
+  const [curModel, setCurModel] = useState('');
+
+  const loadCurModel = useCallback(async () => {
+    try {
+      const s = await api().llm.settings();
+      if (s?.model) {
+        const p = s.provider && s.provider !== 'opencode' ? s.provider + '/' : '';
+        setCurModel(p + s.model);
+      } else {
+        setCurModel('');
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCurModel();
+  }, [loadCurModel]);
+
+  const openLlm = async () => {
+    setLlmOpen(true);
+    setFetchedModels([]);
+    try {
+      const [cfg, provs] = await Promise.all([api().llm.settings(), api().llm.providers()]);
+      setLlmCfg(cfg || {});
+      setCustomModel(cfg?.model || '');
+      setProviders(Array.isArray(provs) ? provs : []);
+      setLlmTestMsg('');
+      setLlmNotice('');
+    } catch (e: any) {
+      setLlmNotice('读取模型设置失败：' + (e?.message || e));
+    }
+  };
+
+  const selProv = providers.find((x) => x.id === llmCfg.provider);
+  const knownModels: string[] = (selProv?.models as string[]) || [];
+  const modelOptions = [...new Set([...knownModels, ...fetchedModels])];
+  const modelInOptions = !!llmCfg.model && modelOptions.includes(llmCfg.model);
+
+  const pickProvider = (id: string) => {
+    const p = providers.find((x) => x.id === id);
+    setLlmCfg((c: any) => ({
+      ...c,
+      provider: id,
+      baseURL: p?.baseURL || c.baseURL || '',
+      apiKey: p?.apiKey || c.apiKey || '',
+      model: p?.defaultModel || p?.models?.[0] || '',
+    }));
+    setFetchedModels([]);
+  };
+
+  const testLlm = async () => {
+    setLlmTesting(true);
+    setLlmTestMsg('');
+    try {
+      const r = await api().llm.test(llmCfg);
+      if (r?.ok) {
+        const m = Array.isArray(r.models) ? r.models : [];
+        setFetchedModels(m);
+        setLlmTestMsg(`连接成功 ✓，${m.length} 个模型（已加入下拉可选用）`);
+      } else {
+        setLlmTestMsg('连接失败：' + (r?.error || '未知错误'));
+      }
+    } catch (e: any) {
+      setLlmTestMsg('测试出错：' + (e?.message || e));
+    } finally {
+      setLlmTesting(false);
+    }
+  };
+
+  const fetchLlmModels = async () => {
+    setLlmTesting(true);
+    setLlmTestMsg('');
+    try {
+      const r = await api().llm.models(llmCfg);
+      if (r?.ok) {
+        const m = Array.isArray(r.models) ? r.models : [];
+        setFetchedModels(m);
+        setLlmTestMsg(`拉取到 ${m.length} 个模型，已加入下拉可选用`);
+      } else {
+        setLlmTestMsg('拉取失败：' + (r?.error || '未知错误'));
+      }
+    } catch (e: any) {
+      setLlmTestMsg('拉取出错：' + (e?.message || e));
+    } finally {
+      setLlmTesting(false);
+    }
+  };
+
+  const saveLlm = async () => {
+    setLlmSaving(true);
+    setLlmNotice('');
+    try {
+      await api().llm.save(llmCfg);
+      setLlmNotice('已保存，后续对话使用该模型');
+      loadCurModel();
+    } catch (e: any) {
+      setLlmNotice('保存失败：' + (e?.message || e));
+    } finally {
+      setLlmSaving(false);
+    }
+  };
+
+  const msgsRef = useRef<HTMLDivElement | null>(null);
+  const msgsInnerRef = useRef<HTMLDivElement | null>(null);
+  const stickRef = useRef(true);
+  const lastMsgKey = useRef('');
+  // 当前回合用户消息（乐观回显，避免等待 DB 轮询）
+  const [curUser, setCurUser] = useState<CurUserMsg | null>(null);
+
+  const scrollToBottom = useCallback((force = false) => {
+    if (force) stickRef.current = true;
+    else if (!stickRef.current) return;
+    const el = msgsRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  const scheduleScrollBottom = useCallback(
+    (force = true) => {
+      if (force) stickRef.current = true;
+      const tick = () => scrollToBottom(force);
+      requestAnimationFrame(() => {
+        tick();
+        requestAnimationFrame(tick);
+      });
+      window.setTimeout(tick, 60);
+    },
+    [scrollToBottom],
+  );
+
+  // 消息内容异步渲染（Markdown / 图片 / Mermaid）会持续撑高内容；贴底时跟随到底部
+  useEffect(() => {
+    const el = msgsInnerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current) scrollToBottom();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [scrollToBottom]);
+
+  const loadMessages = useCallback(
+    async (cid: string, force = false) => {
+      const targetCid = cid || activeCidRef.current || 'conductor';
+      try {
+        const list = (
+          hasMultiConductors()
+            ? await api().orchestrator.messages(targetCid, 80)
+            : await api().orchestrator.messages(80)
+        ) as Msg[];
+        if (activeCidRef.current && activeCidRef.current !== targetCid) return;
+        const arr = Array.isArray(list) ? list : [];
+        const key =
+          arr.length +
+          ':' +
+          (arr[arr.length - 1]?.id || '') +
+          ':' +
+          (arr[arr.length - 1]?.text?.length || 0) +
+          ':' +
+          (arr[arr.length - 1]?.reasoning?.length || 0) +
+          ':' +
+          (arr[arr.length - 1]?.attachments?.length || 0);
+        if (force || key !== lastMsgKey.current) {
+          lastMsgKey.current = key;
+          setMessages(arr);
+          scheduleScrollBottom(true);
+        }
+        // 一旦 DB 里出现了这条用户消息，就撤掉乐观回显，改由历史列表展示
+        setCurUser((u) => {
+          if (!u) return u;
+          return arr.some(
+            (m) =>
+              m.role === 'user' &&
+              m.text === u.text &&
+              (m.attachments?.length || 0) === (u.attachments?.length || 0)
+          )
+            ? null
+            : u;
+        });
+      } catch {
+        /* 启动中可能暂时取不到会话 */
+      }
+    },
+    [scheduleScrollBottom]
+  );
+
+  const refreshConductors = useCallback(async () => {
+    if (!hasMultiConductors()) return;
+    try {
+      const r = await api().orchestrator.conductors();
+      const list: ConductorInfo[] = Array.isArray(r?.conductors) ? r.conductors : [];
+      if (!list.length) return;
+      setConductors((prev) => (sameJson(prev, list) ? prev : list));
+      if (!activeCidRef.current || !list.some((c) => c.id === activeCidRef.current)) {
+        const aid = r && list.some((c) => c.id === r.activeId) ? r.activeId : list[0].id;
+        activeCidRef.current = aid;
+        setActiveCid(aid);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const refreshArchived = useCallback(async () => {
+    if (typeof api()?.orchestrator?.archivedConductors !== 'function') return;
+    try {
+      const r = await api().orchestrator.archivedConductors();
+      const list: ArchivedConductor[] = Array.isArray(r) ? r : [];
+      setArchived((prev) => (sameJson(prev, list) ? prev : list));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (starting) return;
+    refreshArchived();
+  }, [starting, refreshArchived]);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const st = await api().orchestrator.status();
+      const tl = (await api().orchestrator.targets()) as string[];
+      const nextTargets = Array.isArray(tl) ? tl : [];
+      const nextReady = !!st?.ready;
+      const nextRuns = Array.isArray(st?.runs) ? st.runs : [];
+      setTargets((prev) => (sameStrArr(prev, nextTargets) ? prev : nextTargets));
+      setReady((prev) => (prev === nextReady ? prev : nextReady));
+      setRuns((prev) => (sameRuns(prev, nextRuns) ? prev : nextRuns));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        let list: ConductorInfo[] = [];
+        let backendActive = '';
+        if (hasMultiConductors()) {
+          try {
+            const r = await api().orchestrator.conductors();
+            if (Array.isArray(r?.conductors)) list = r.conductors;
+            backendActive = r?.activeId || '';
+          } catch {
+            /* ignore */
+          }
+        }
+        if (!list.length) list = [{ id: 'conductor', name: '主 Agent' }];
+        if (!alive) return;
+        const aid = list.some((c) => c.id === backendActive) ? backendActive : list[0].id;
+        activeCidRef.current = aid;
+        setConductors(list);
+        setActiveCid(aid);
+        const st = await api().orchestrator.ensure();
+        if (!alive) return;
+        setReady(!!st?.ready);
+        const initTargets = (await api().orchestrator.targets()) || [];
+        const initRuns = (await api().orchestrator.runs()) || [];
+        setTargets((prev) => (sameStrArr(prev, initTargets) ? prev : initTargets));
+        setRuns((prev) => (sameRuns(prev, initRuns) ? prev : initRuns));
+        await loadMessages(aid, true);
+        scheduleScrollBottom(true);
+      } catch (e: any) {
+        const msg = String(e?.message || e);
+        // 主进程未加载新代码（IPC 处理器缺失）：Vite HMR 只更新了渲染层，需要完整重启应用
+        if (msg.includes('No handler registered')) {
+          if (alive) setStatusErr('主进程还是旧版本（没有 orchestrator 处理器）。请完整退出 Cockpit 后重新启动（Cmd+Q 或菜单栏托盘「退出」，会停掉当前托管的服务）。');
+        } else if (alive) {
+          setStatusErr(msg + '（请确认 opencode 已安装且在 PATH 中）');
+        }
+      } finally {
+        if (alive) setStarting(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [loadMessages, scheduleScrollBottom]);
+
+  useEffect(() => {
+    const patchStream = (cid: string, runId: string, fn: (s: StreamState) => StreamState | null) => {
+      setStreams((prev) => {
+        const s = prev[cid];
+        if (!s || s.runId !== runId) return prev;
+        const next = fn(s);
+        if (next === s) return prev;
+        if (!next) {
+          const cp = { ...prev };
+          delete cp[cid];
+          return cp;
+        }
+        return { ...prev, [cid]: next };
+      });
+    };
+    const off = api().orchestrator.onUpdate((e: any) => {
+      if (!e) return;
+      if (e.type === 'run' && e.run) {
+        setRuns((prev) => {
+          const i = prev.findIndex((r) => r.id === e.run.id);
+          if (i < 0) return [e.run, ...prev];
+          const next = prev.slice();
+          next[i] = e.run;
+          return next;
+        });
+      } else if (e.type === 'runs' && Array.isArray(e.runs)) {
+        setRuns((prev) => (sameRuns(prev, e.runs) ? prev : e.runs));
+      } else if (e.type === 'status' && e.status) {
+        const nextReady = !!e.status.ready;
+        setReady((prev) => (prev === nextReady ? prev : nextReady));
+        if (Array.isArray(e.status.runs)) {
+          setRuns((prev) => (sameRuns(prev, e.status.runs) ? prev : e.status.runs));
+        }
+      } else if (e.type === 'stream') {
+        const cid = String(e.conductorId || (e.run && e.run.conductorId) || 'conductor');
+        const p = e.payload || {};
+        if (p.kind === 'start') {
+          // 同一 runId 重试时保留已有内容（如“重建中”提示）
+          setStreams((prev) => {
+            const old = prev[cid];
+            if (old && old.runId === e.runId) {
+              return { ...prev, [cid]: { ...old, active: true, error: '', status: undefined } };
+            }
+            return {
+              ...prev,
+              [cid]: {
+                runId: e.runId,
+                active: true,
+                text: '',
+                reasoning: '',
+                error: '',
+                status: undefined,
+                steps: [],
+                startedAt: Date.now(),
+                images: [],
+              },
+            };
+          });
+        } else if (p.kind === 'delta' && typeof p.text === 'string') {
+          patchStream(cid, e.runId, (s) => ({ ...s, text: s.text + p.text }));
+        } else if (p.kind === 'reasoning' && typeof p.text === 'string') {
+          patchStream(cid, e.runId, (s) => ({ ...s, reasoning: (s.reasoning || '') + p.text }));
+        } else if (p.kind === 'note') {
+          patchStream(cid, e.runId, (s) => ({ ...s, text: (s.text ? s.text + '\n' : '') + '【' + String(p.text || '') + '】' }));
+        } else if (p.kind === 'status') {
+          const st = String(p.text || '');
+          patchStream(cid, e.runId, (s) => {
+            const steps = s.steps || [];
+            const nextSteps = steps.length && steps[steps.length - 1] === st ? steps : [...steps, st].slice(-20);
+            return { ...s, status: st, steps: nextSteps };
+          });
+        } else if (p.kind === 'image' && p.image) {
+          patchStream(cid, e.runId, (s) => ({ ...s, images: [...(s.images || []), p.image] }));
+        } else if (p.kind === 'error') {
+          patchStream(cid, e.runId, (s) => ({ ...s, error: String(p.error || '运行出错'), active: false }));
+        } else if (p.kind === 'done') {
+          patchStream(cid, e.runId, (s) => {
+            if (s.error) return { ...s, active: false, status: undefined };
+            // 有思考过程时先留在界面上，等逐字流式吐完再清掉；否则立即清
+            if (!s.reasoning) return null;
+            return { ...s, active: false, status: undefined };
+          });
+          setTimeout(() => {
+            if (activeCidRef.current === cid) loadMessages(cid);
+            refreshConductors();
+          }, 500);
+        }
+      } else if (e.type === 'image' && e.image) {
+        const cid = String(e.conductorId || 'conductor');
+        setStreams((prev) => {
+          const s = prev[cid];
+          if (!s) return prev;
+          if ((s.images || []).some((im: any) => im && im.id && im.id === e.image.id)) return prev;
+          return { ...prev, [cid]: { ...s, images: [...(s.images || []), e.image] } };
+        });
+      }
+    });
+    return () => off();
+  }, [loadMessages, refreshConductors]);
+
+  useEffect(() => {
+    if (starting) return;
+    const t = setInterval(() => {
+      loadMessages(activeCidRef.current);
+      loadStatus();
+      refreshConductors();
+    }, 2500);
+    return () => clearInterval(t);
+  }, [starting, loadMessages, loadStatus, refreshConductors]);
+
+  // 切回工作台 / 切换主 Agent 页签后，始终滚动到会话内容底部
+  useEffect(() => {
+    if (!activeCid) return;
+    stickRef.current = true;
+    scheduleScrollBottom(true);
+  }, [activeCid, scheduleScrollBottom]);
+
+  // 流式输出时实时滚到底部（文本/思考一到达就滚动）
+  useEffect(() => {
+    if (!stream) return;
+    scrollToBottom(true);
+  }, [stream?.text, stream?.reasoning, stream?.steps?.length, stream?.active, scrollToBottom]);
+
+
+
+  // 生成期间计时，让长时间等待有明确反馈
+  useEffect(() => {
+    if (!stream?.active) return;
+    setNowTs(Date.now());
+    const t = setInterval(() => setNowTs(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [stream?.active]);
+
+  const switchConductor = useCallback(
+    async (cid: string) => {
+      if (!cid || cid === activeCidRef.current) return;
+      activeCidRef.current = cid;
+      setActiveCid(cid);
+      setCurUser(null);
+      lastMsgKey.current = '';
+      setMessages([]);
+      stickRef.current = true;
+      scheduleScrollBottom(true);
+      if (hasMultiConductors()) {
+        try {
+          await api().orchestrator.conductorSelect(cid);
+        } catch {
+          /* ignore */
+        }
+      }
+      await loadMessages(cid, true);
+      scheduleScrollBottom(true);
+    },
+    [loadMessages, scheduleScrollBottom]
+  );
+
+  const createConductor = async () => {
+    if (!hasMultiConductors()) {
+      toast('新增主 Agent 需重启 Cockpit 后生效（主进程代码已更新）', true);
+      return;
+    }
+    try {
+      const c = await api().orchestrator.conductorCreate({});
+      if (!c?.id) throw new Error('创建失败');
+      setConductors((prev) => [...prev.filter((x) => x.id !== c.id), c]);
+      activeCidRef.current = c.id;
+      setActiveCid(c.id);
+      setCurUser(null);
+      lastMsgKey.current = '';
+      setMessages([]);
+      stickRef.current = true;
+      scheduleScrollBottom(true);
+      setEditingCid(c.id);
+      setEditingWhere('tab');
+      setEditingName(c.name || '');
+      toast('已新建主 Agent：' + (c.name || c.id));
+    } catch (e: any) {
+      toast('新建主 Agent 失败：' + (e?.message || e), true);
+    }
+  };
+
+  const startEditConductor = (c: ConductorInfo, e: any, where: 'tab' | 'list') => {
+    e?.stopPropagation?.();
+    editCancelRef.current = false;
+    setEditingCid(c.id);
+    setEditingWhere(where);
+    setEditingName(c.name || '');
+  };
+
+  const cancelEditConductor = () => {
+    editCancelRef.current = true;
+    setEditingCid(null);
+    setEditingWhere(null);
+  };
+
+  const commitEditConductor = async () => {
+    const cancelled = editCancelRef.current;
+    editCancelRef.current = false;
+    const id = editingCid;
+    const next = editingName.trim();
+    setEditingCid(null);
+    setEditingWhere(null);
+    if (cancelled || !id || !next) return;
+    const cur = conductors.find((c) => c.id === id);
+    if (!cur || cur.name === next) return;
+    if (typeof api()?.orchestrator?.conductorRename !== 'function') {
+      toast('改名需重启 Cockpit 后生效（主进程未加载重命名接口）：请完整退出 Cockpit 后重新打开', true);
+      return;
+    }
+    try {
+      const c = await api().orchestrator.conductorRename(id, next);
+      setConductors((prev) => prev.map((x) => (x.id === id ? { ...x, ...c } : x)));
+      toast('已重命名主 Agent：' + (c?.name || next));
+    } catch (e: any) {
+      const m = String(e?.message || e);
+      toast(
+        '重命名失败：' + m + (/No handler registered/i.test(m) ? '（主进程未加载重命名接口，请完整退出并重启 Cockpit）' : ''),
+        true,
+      );
+    }
+  };
+
+  const deleteConductor = async (c: ConductorInfo, e: any) => {
+    e.stopPropagation();
+    if (conductors.length <= 1) {
+      toast('至少保留一个主 Agent', true);
+      return;
+    }
+    if (!hasMultiConductors()) return;
+    const busy =
+      runs.some((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running') ||
+      !!(streams[c.id] && streams[c.id].active);
+    if (busy) {
+      toast('该主 Agent 有正在运行的任务，暂不能删除', true);
+      return;
+    }
+    if (!window.confirm(`归档主 Agent「${c.name}」？对话历史会移入归档保留，可在「归档」中恢复；子任务运行记录不受影响。`)) return;
+    try {
+      const r = await api().orchestrator.conductorDelete(c.id);
+      if (!r?.ok) {
+        toast('删除失败：' + (r?.error || ''), true);
+        return;
+      }
+      const list: ConductorInfo[] =
+        Array.isArray(r.conductors) && r.conductors.length ? r.conductors : conductors.filter((x) => x.id !== c.id);
+      setConductors(list);
+      setArchived((prev) => (Array.isArray(r.archivedList) ? r.archivedList : prev));
+      if (c.id === activeCidRef.current) {
+        const aid = list.some((x) => x.id === r.activeId) ? r.activeId : list[0]?.id;
+        if (aid) {
+          activeCidRef.current = aid;
+          setActiveCid(aid);
+          setCurUser(null);
+          lastMsgKey.current = '';
+          setMessages([]);
+          stickRef.current = true;
+          await loadMessages(aid, true);
+          scheduleScrollBottom(true);
+        }
+      }
+      toast('已归档主 Agent：' + c.name);
+    } catch (e: any) {
+      toast('删除失败：' + (e?.message || e), true);
+    }
+  };
+
+  const purgeConductor = async (c: ConductorInfo | ArchivedConductor, e: any) => {
+    try {
+      e?.stopPropagation?.();
+    } catch {
+      /* ignore */
+    }
+    if (typeof api()?.orchestrator?.conductorPurge !== 'function') {
+      toast('彻底删除需重启 Cockpit 后生效（主进程新增了删除接口）：请完整退出 Cockpit（Cmd+Q 或托盘「退出」）后重新启动', true);
+      return;
+    }
+    const isActive = conductors.some((x) => x.id === c.id);
+    if (isActive && conductors.length <= 1) {
+      toast('至少保留一个主 Agent，无法彻底删除最后一个', true);
+      return;
+    }
+    const busy =
+      runs.some((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running') ||
+      !!(streams[c.id] && streams[c.id].active);
+    if (busy) {
+      toast('该主 Agent 还有运行中的任务，请先中止后再彻底删除', true);
+      return;
+    }
+    const ok = window.confirm(
+      `彻底删除主 Agent「${c.name}」？\n\n⚠ 不可恢复：将物理删除磁盘数据，无法找回。\n\n将删除：\n` +
+        `· 对话历史、长期记忆与元数据：~/.cockpit/orchestrator/conductors/${c.id}/\n` +
+        `· 归档副本（如有）：~/.cockpit/orchestrator/conductors/_archive/ 下对应目录\n` +
+        `· 全部子任务运行记录与日志：~/.cockpit/orchestrator/logs/<runId>.log 及运行时记录\n` +
+        `· 该主 Agent 对话中上传的附件：~/.cockpit/orchestrator/uploads/ 下对应文件\n` +
+        `· 主 Agent 索引条目（conductors.json）与总线令牌\n\n` +
+        `不删除：项目工程文件、OpenCode 项目会话库、共享 workspace。`,
+    );
+    if (!ok) return;
+    try {
+      const r = await api().orchestrator.conductorPurge(c.id);
+      if (!r?.ok) {
+        toast('彻底删除失败：' + (r?.error || '未知错误'), true);
+        return;
+      }
+      const list: ConductorInfo[] = Array.isArray(r.conductors)
+        ? r.conductors
+        : conductors.filter((x) => x.id !== c.id);
+      setConductors(list);
+      setArchived(Array.isArray(r.archivedList) ? r.archivedList : archived.filter((x) => x.id !== c.id));
+      if (editingCid === c.id) {
+        setEditingCid(null);
+        setEditingWhere(null);
+      }
+      if (c.id === activeCidRef.current) {
+        const aid = list.some((x) => x.id === r.activeId) ? r.activeId : list[0]?.id;
+        if (aid) {
+          activeCidRef.current = aid;
+          setActiveCid(aid);
+          setCurUser(null);
+          lastMsgKey.current = '';
+          setMessages([]);
+          stickRef.current = true;
+          await loadMessages(aid, true);
+          scheduleScrollBottom(true);
+        }
+      }
+      const extra = Array.isArray(r.warnings) && r.warnings.length ? '（警告：' + r.warnings.join('；') + '）' : '';
+      toast((r.alreadyDeleted ? '主 Agent 数据已不存在（幂等）：' : '已彻底删除主 Agent：') + c.name + extra);
+    } catch (err: any) {
+      toast('彻底删除失败：' + (err?.message || err), true);
+    }
+  };
+
+  const restoreConductor = async (c: ArchivedConductor) => {
+    if (typeof api()?.orchestrator?.conductorRestore !== 'function') {
+      toast('恢复需重启 Cockpit 后生效（主进程代码已更新）', true);
+      return;
+    }
+    try {
+      const r = await api().orchestrator.conductorRestore(c.id);
+      if (!r?.ok) {
+        toast('恢复失败：' + (r?.error || ''), true);
+        return;
+      }
+      const list: ConductorInfo[] = Array.isArray(r.conductors) ? r.conductors : conductors;
+      setConductors(list);
+      setArchived(Array.isArray(r.archivedList) ? r.archivedList : archived.filter((x) => x.id !== c.id));
+      const aid = list.some((x) => x.id === r.activeId) ? r.activeId : c.id;
+      if (aid) {
+        activeCidRef.current = aid;
+        setActiveCid(aid);
+        setCurUser(null);
+        lastMsgKey.current = '';
+        setMessages([]);
+        stickRef.current = true;
+        await loadMessages(aid, true);
+        scheduleScrollBottom(true);
+      }
+      await refreshConductors();
+      await refreshArchived();
+      setShowArchive(false);
+      toast('已恢复主 Agent：' + (c.name || c.id));
+    } catch (e: any) {
+      toast('恢复失败：' + (e?.message || e), true);
+    }
+  };
+
+  const sendPayload = useCallback(
+    async (payload: { text: string; attachments: Attachment[] }) => {
+      const cid = activeCidRef.current || 'conductor';
+      const text = String(payload.text || '').trim();
+      const atts = Array.isArray(payload.attachments) ? payload.attachments.slice() : [];
+      if (!text && !atts.length) return false;
+      setCurUser({ text, attachments: atts });
+      try {
+        await api().orchestrator.send({ conductorId: cid, text, attachments: atts });
+        loadMessages(cid, true);
+        scheduleScrollBottom(true);
+        return true;
+      } catch (e: any) {
+        toast('发送失败：' + (e?.message || e), true);
+        setCurUser(null);
+        return false;
+      }
+    },
+    [loadMessages, scheduleScrollBottom, toast]
+  );
+
+  const abort = async (id: string) => {
+    try {
+      await api().orchestrator.abort(id);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const openLog = async (id: string) => {
+    setShowLog(id);
+    setLogText('加载中…');
+    try {
+      const t = await api().orchestrator.log(id);
+      setLogText(String(t || '(空)'));
+    } catch (e: any) {
+      setLogText('读取失败：' + (e?.message || e));
+    }
+  };
+
+  const ingestToConductor = async () => {
+    const raw = taskSrc.trim();
+    if (!raw) return;
+    try {
+      const task = await api().orchestrator.ingest(raw);
+      if (task?.kind === 'deeplink') {
+        toast('这是深链，无法自动读取正文；已把链接发给主 Agent，请补充说明');
+      }
+      const brief =
+        `[任务源]\n来源: ${task?.url || raw}\n标题: ${task?.title || ''}\n` +
+        (task?.error ? `抓取问题: ${task.error}\n` : '') +
+        `正文:\n${(task?.text || '').slice(0, 6000)}\n\n` +
+        `请把它拆解为可执行子任务，并派发到合适的工程项目目录；完成后总结。`;
+      const cid = activeCidRef.current || 'conductor';
+      await api().orchestrator.send({ conductorId: cid, text: brief });
+      setTaskSrc('');
+      toast('已交给主 Agent 拆解');
+      setTimeout(() => loadMessages(cid, true), 500);
+    } catch (e: any) {
+      toast('读取任务源失败：' + (e?.message || e), true);
+    }
+  };
+
+  const myRuns = runs.filter((r) => (r.conductorId || 'conductor') === (activeCid || 'conductor'));
+  const running = myRuns.filter((r) => r.status === 'running');
+  const usageRuns = myRuns.filter((r) => r.usage);
+  const aggUsage = (() => {
+    if (!usageRuns.length) return null;
+    let input = 0;
+    let cacheRead = 0;
+    let cacheWrite = 0;
+    let contextTokens = 0;
+    for (const r of usageRuns) {
+      const u = r.usage as UsageInfo;
+      input += u.input || 0;
+      cacheRead += u.cacheRead || 0;
+      cacheWrite += u.cacheWrite || 0;
+      contextTokens += u.contextTokens || 0;
+    }
+    const denom = input + cacheRead + cacheWrite;
+    return { cacheHitRate: denom > 0 ? cacheRead / denom : null, contextTokens, count: usageRuns.length };
+  })();
+  const activeConductor = conductors.find((c) => c.id === activeCid);
+  const activeName = activeConductor?.name || '主 Agent';
+  const filteredSess = sessList.filter((s) => {
+    if (sessProject === '__fav__') return favIds.has(s.id);
+    return !sessProject || s.project === sessProject;
+  });
+
+  return (
+    <div className="orch-workbench">
+      <div className="orch">
+      <div className="orch-col orch-chat">
+        <div className="orch-agent-tabs" role="tablist" aria-label="主 Agent 标签">
+          {conductors.map((c) => {
+            const cid = c.id;
+            const busy =
+              runs.some((r) => (r.conductorId || 'conductor') === cid && r.status === 'running') ||
+              !!(streams[cid] && streams[cid].active);
+            const active = cid === activeCid;
+            return (
+              <div
+                key={cid}
+                role="tab"
+                tabIndex={0}
+                aria-selected={active}
+                className={'orch-agent-tab' + (active ? ' active' : '')}
+                title={`${c.name}（点击切换，双击重命名）`}
+                onClick={() => switchConductor(cid)}
+                onDoubleClick={(e) => startEditConductor(c, e, 'tab')}
+                onKeyDown={(e) => {
+                  if (editingCid === cid) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    switchConductor(cid);
+                  }
+                }}
+              >
+                <span className={'dot ' + (busy ? 'run' : 'stop')} />
+                {editingCid === cid && editingWhere === 'tab' ? (
+                  <input
+                    className="orch-cid-input orch-agent-tab-input"
+                    autoFocus
+                    value={editingName}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setEditingName(e.target.value)}
+                    onBlur={commitEditConductor}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitEditConductor();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelEditConductor();
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="orch-agent-tab-name">{c.name}</span>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="orch-agent-add"
+            title="新建一个独立的主 Agent 会话"
+            onClick={createConductor}
+          >
+            ＋ 主 Agent
+          </button>
+        </div>
+        <div className="orch-head">
+          <span>🧠 {activeName}（主 Agent · 总调度）</span>
+          <div className="spacer" />
+          {curModel && <span className="orch-model" title={curModel}>{curModel}</span>}
+          <button className="btn small" onClick={openLlm} title="配置直连模型（provider/baseURL/APIKey/模型）">
+            模型
+          </button>
+          <div className="spacer" />
+          <span className={'orch-badge ' + (ready ? 'ok' : 'warn')}>{ready ? '已连接' : starting ? '启动中…' : '未就绪'}</span>
+          <span className="muted">运行中 {running.length}</span>
+        </div>
+        {statusErr && <div className="orch-err">主 Agent 启动失败：{statusErr}（请确认 opencode 已安装且在 PATH 中）</div>}
+        <div
+          className="orch-msgs"
+          ref={msgsRef}
+          onScroll={() => {
+            const el = msgsRef.current;
+            if (!el) return;
+            stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
+        >
+          <div className="orch-msgs-inner" ref={msgsInnerRef}>
+          {messages.length === 0 && !stream && !curUser && !starting && (
+            <div className="muted" style={{ padding: 12 }}>
+              还没有对话。可以直接下指令，或把任务源（禅道/URL/文本）交给它拆解派发。
+            </div>
+          )}
+          {messages.map((m, i) => {
+            // 当前回合用户消息由乐观回显呈现，先隐藏 DB 里同名消息，避免重复
+            if (curUser && m.role === 'user' && m.text === curUser.text && (m.attachments?.length || 0) === curUser.attachments.length) return null;
+            // 仅当数据库里最后一条助手消息与当前流式内容是同一消息（文本前缀匹配）时才隐藏，
+            // 避免把“上一次已完成回复”也藏掉
+            if (
+              stream &&
+              !stream.error &&
+              i === messages.length - 1 &&
+              m.role === 'assistant' &&
+              stream.text &&
+              m.text &&
+              (stream.text === m.text || stream.text.startsWith(m.text) || m.text.startsWith(stream.text))
+            ) {
+              return null;
+            }
+            return <MessageRow key={m.id || i} msg={m} />;
+          })}
+          {curUser && (
+            <div className="orch-msg user">
+              <div className="orch-role">你</div>
+              <div className="orch-text">
+                {curUser.text}
+                {curUser.attachments.length > 0 && <AttachmentView items={curUser.attachments} />}
+              </div>
+            </div>
+          )}
+          {stream && (
+            <div key={stream.runId} className={'orch-msg assistant' + (stream.error ? ' orch-msg-err' : '')}>
+              <div className="orch-role">
+                主 Agent
+                {stream.active
+                  ? ` · 正在生成 · 已用 ${Math.max(0, Math.floor((nowTs - (stream.startedAt || nowTs)) / 1000))}s`
+                  : ''}
+              </div>
+              <div className="orch-text">
+                {stream.error ? (
+                  stream.error
+                ) : (
+                  <>
+                    {stream.active && (
+                      <div className="orch-progress">
+                        <span className="orch-progress-dot" />
+                        <span>{stream.status || '正在等待模型响应…'}</span>
+                        <span className="orch-progress-time">
+                          {Math.max(0, Math.floor((nowTs - (stream.startedAt || nowTs)) / 1000))}s
+                        </span>
+                      </div>
+                    )}
+                    {(stream.steps || []).length > 0 && (
+                      <div className="orch-steps">
+                        <div className="orch-steps-head">执行过程（{stream.steps.length}）</div>
+                        {stream.steps.map((st, idx) => (
+                          <div key={idx} className="orch-step-line">
+                            · {st}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {stream.reasoning && (
+                      <StreamingThinking
+                        key={stream.runId}
+                        text={stream.reasoning}
+                        active={stream.active}
+                        onDrained={() => {
+                          const cid = activeCid;
+                          setStreams((prev) => {
+                            const s = prev[cid];
+                            if (!s || s.runId !== stream.runId || s.active || s.error) return prev;
+                            const cp = { ...prev };
+                            delete cp[cid];
+                            return cp;
+                          });
+                          setTimeout(() => loadMessages(cid), 80);
+                        }}
+                      />
+                    )}
+                    <RichMarkdown text={stream.text} streaming={stream.active} />
+                  </>
+                )}
+                {(stream.images || []).map((im: any, idx: number) => (
+                  <ChatImage key={(im.id || '') + ':' + idx} src={im.src} alt={im.caption || ''} caption={im.caption || ''} />
+                ))}
+                {stream.active && <span className="orch-cursor">▍</span>}
+              </div>
+            </div>
+          )}
+          {starting && <div className="muted" style={{ padding: 12 }}>正在启动 OpenCode 服务与主 Agent…（首次可能需数秒）</div>}
+          </div>
+        </div>
+        <Composer onSend={sendPayload} toast={toast} />
+      </div>
+
+      <div className="orch-col orch-side">
+        <div className="card orch-conductors">
+          <div className="orch-conductors-head">
+            <button
+              className="orch-collapse-btn"
+              title={listCollapsed ? '展开主 Agent 列表' : '折叠主 Agent 列表'}
+              onClick={() => setListCollapsed((v) => !v)}
+            >
+              {listCollapsed ? '▸' : '▾'}
+            </button>
+            <h3>
+              历史主 Agent{' '}
+              <span className="muted">
+                （共 {conductors.length + archived.length} ｜ 归档 {archived.length}）
+              </span>
+            </h3>
+            <div className="spacer" />
+            {archived.length > 0 && (
+              <button
+                className="btn small"
+                onClick={() => setShowArchive(true)}
+                title="查看已归档的主 Agent（历史已保留，可恢复）"
+              >
+                归档 {archived.length}
+              </button>
+            )}
+            <button
+              className="btn small primary"
+              onClick={createConductor}
+              title="新建一个独立的主 Agent 会话"
+            >
+              ＋ 新建主 Agent
+            </button>
+          </div>
+          {!listCollapsed && (
+            <div className="orch-conductor-list">
+              {conductors.map((c) => {
+                const cid = c.id;
+                const cRuns = runs.filter((r) => (r.conductorId || 'conductor') === cid);
+                const cRunning = cRuns.filter((r) => r.status === 'running').length;
+                const busy = cRunning > 0 || !!(streams[cid] && streams[cid].active);
+                const lastRunTs = cRuns.reduce((m, r) => Math.max(m, r.endedAt || r.startedAt || 0), 0);
+                const lastActive = Math.max(lastRunTs, c.updatedAt || 0, c.createdAt || 0);
+                return (
+                  <div
+                    key={cid}
+                    className={'orch-conductor-row' + (cid === activeCid ? ' active' : '')}
+                    onClick={() => switchConductor(cid)}
+                    title={`${c.name}（双击重命名）`}
+                  >
+                    <span className={'dot ' + (busy ? 'run' : 'stop')} />
+                    <div className="orch-conductor-main">
+                      <div className="orch-conductor-line">
+                        {editingCid === cid && editingWhere === 'list' ? (
+                          <input
+                            className="orch-cid-input"
+                            autoFocus
+                            value={editingName}
+                            onClick={(e) => e.stopPropagation()}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            onBlur={commitEditConductor}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitEditConductor();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelEditConductor();
+                              }
+                            }}
+                          />
+                        ) : (
+                          <span className="orch-conductor-name" onDoubleClick={(e) => startEditConductor(c, e, 'list')}>
+                            {c.name}
+                          </span>
+                        )}
+                        <span
+                          className="orch-conductor-runs"
+                          title={`任务 ${cRuns.length} 个${cRunning ? `，运行中 ${cRunning} 个` : ''}`}
+                        >
+                          {cRuns.length} run{cRunning ? ` · 运行中 ${cRunning}` : ''}
+                        </span>
+                      </div>
+                      <div className="orch-conductor-meta">
+                        创建 {c.createdAt ? new Date(c.createdAt).toLocaleString() : '—'}
+                        {' · '}最近活跃 {lastActive ? new Date(lastActive).toLocaleString() : '—'}
+                      </div>
+                    </div>
+                    {conductors.length > 1 && (
+                      <>
+                        <button
+                          className="btn small orch-del"
+                          title="归档该主 Agent（可恢复）"
+                          onClick={(e) => deleteConductor(c, e)}
+                        >
+                          归档
+                        </button>
+                        <button
+                          className="btn small danger orch-del"
+                          title="彻底删除该主 Agent（物理删除，不可恢复）"
+                          onClick={(e) => purgeConductor(c, e)}
+                        >
+                          彻底删除
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+              {archived.map((c) => {
+                const cid = c.id;
+                const cRuns = runs.filter((r) => (r.conductorId || 'conductor') === cid);
+                const cRunning = cRuns.filter((r) => r.status === 'running').length;
+                const lastRunTs = cRuns.reduce((m, r) => Math.max(m, r.endedAt || r.startedAt || 0), 0);
+                const lastActive = Math.max(lastRunTs, c.updatedAt || 0, c.createdAt || 0);
+                return (
+                  <div
+                    key={'archived:' + cid + ':' + String(c.archivedAt || '')}
+                    className="orch-conductor-row archived"
+                    title={`${c.name}（已归档）`}
+                  >
+                    <span className="dot stop" />
+                    <div className="orch-conductor-main">
+                      <div className="orch-conductor-line">
+                        <span className="orch-conductor-name">{c.name}</span>
+                        <span className="orch-archived-badge">已归档</span>
+                        <span
+                          className="orch-conductor-runs"
+                          title={`任务 ${cRuns.length} 个${cRunning ? `，运行中 ${cRunning} 个` : ''}`}
+                        >
+                          {cRuns.length} run{cRunning ? ` · 运行中 ${cRunning}` : ''}
+                        </span>
+                      </div>
+                      <div className="orch-conductor-meta">
+                        创建 {c.createdAt ? new Date(c.createdAt).toLocaleString() : '—'}
+                        {' · '}最近活跃 {lastActive ? new Date(lastActive).toLocaleString() : '—'}
+                        {' · '}归档 {c.archivedAt ? new Date(c.archivedAt).toLocaleString() : '—'}
+                      </div>
+                    </div>
+                    <button
+                      className="btn small"
+                      title="恢复该主 Agent"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        restoreConductor(c);
+                      }}
+                    >
+                      恢复
+                    </button>
+                    <button
+                      className="btn small danger"
+                      title="彻底删除该已归档主 Agent（物理删除，不可恢复）"
+                      onClick={(e) => purgeConductor(c, e)}
+                    >
+                      彻底删除
+                    </button>
+                  </div>
+                );
+              })}
+              {conductors.length === 0 && archived.length === 0 && (
+                <div className="muted" style={{ padding: 6 }}>暂无主 Agent。</div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <h3>任务源</h3>
+          <div className="muted" style={{ marginBottom: 6 }}>
+            粘贴禅道/其它 URL、深链或纯文本任务，交给主 Agent 拆解派发
+          </div>
+          <input value={taskSrc} placeholder="https://… 或 zentao://… 或直接粘贴任务描述" onChange={(e) => setTaskSrc(e.target.value)} />
+          <div style={{ marginTop: 8 }}>
+            <button className="btn primary" disabled={!taskSrc.trim()} onClick={ingestToConductor}>
+              读取并交给主 Agent
+            </button>
+          </div>
+        </div>
+
+        <div className="card orch-board">
+          <h3>
+            子 Agent 看板 <span className="muted">（{myRuns.length}）</span>
+          </h3>
+          {aggUsage && (
+            <div className="orch-usage orch-usage-summary" title={`汇总 ${aggUsage.count}/${myRuns.length} 个带用量的子 Agent 运行`}>
+              <span className="usage-chip">整体缓存命中 <b>{fmtPct(aggUsage.cacheHitRate)}</b></span>
+              <span className="usage-chip">上下文合计 <b>{fmtTokens(aggUsage.contextTokens)}</b></span>
+              <span className="muted">覆盖 {aggUsage.count}/{myRuns.length}</span>
+            </div>
+          )}
+          {myRuns.length === 0 && <div className="muted">暂无子 Agent。主 Agent 派发后会显示在这里。</div>}
+          {myRuns.map((r) => (
+            <div key={r.id} className={'orch-run status-' + r.status}>
+              <div className="orch-run-head">
+                <span className={'dot ' + (r.status === 'running' ? 'run' : r.status === 'error' ? 'err' : 'stop')} />
+                <span className="orch-run-title">{r.title}</span>
+                <span className="pill">{r.tool}</span>
+                <span className="muted">{STATUS_LABEL[r.status] || r.status} · {fmtElapsed(r)}</span>
+                <div className="spacer" />
+                {r.status === 'running' && (
+                  <button className="btn small danger" onClick={() => abort(r.id)}>
+                    中止
+                  </button>
+                )}
+                <button className="btn small" onClick={() => openLog(r.id)}>
+                  日志
+                </button>
+              </div>
+              <div className="orch-run-proj mono">{r.project}</div>
+              <div className="orch-run-rel mono" title="任务在网络中的关系">
+                父任务：{r.parentId || '主 Agent'} · 层级：{r.depth || 0} · 回调 →{' '}
+                {(r.callbackTargets && r.callbackTargets.length ? r.callbackTargets : [r.parentId || 'conductor'])
+                  .map((t) => (t === 'conductor' ? '主 Agent' : t))
+                  .join(' / ')}
+              </div>
+              <RunUsage usage={r.usage} running={r.status === 'running'} />
+              {r.error && <div className="orch-err">{r.error}</div>}
+              {r.callbacks && r.callbacks.length > 0 && (
+                <details className="orch-run-result orch-run-cbs">
+                  <summary>收到回调（{r.callbacks.length}）</summary>
+                  {r.callbacks.map((c) => (
+                    <div key={c.id} className="orch-cb-item">
+                      <div className="mono">
+                        {c.from} → {c.target || r.id} · {c.kind || 'callback'} · {c.woken ? '已唤醒' : '排队 / 待投递'}
+                        {c.wakeRunId ? ' → ' + c.wakeRunId : ''}
+                      </div>
+                      <pre>{c.text}</pre>
+                    </div>
+                  ))}
+                </details>
+              )}
+              {r.result && (
+                <details className="orch-run-result">
+                  <summary>结果摘要</summary>
+                  <pre>{r.result.slice(-2000)}</pre>
+                </details>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="card">
+          <h3>
+            会话库 <span className="muted">（汇总所有项目 · {sessList.length}）</span>
+          </h3>
+          <div className="grid2">
+            <label className="field">
+              <span>分类 / 项目</span>
+              <select value={sessProject} onChange={(e) => setSessProject(e.target.value)}>
+                <option value="">全部</option>
+                <option value="__fav__">⭐ 收藏</option>
+                {targets.map((t) => (
+                  <option key={t} value={t}>{t.replace(/^.*\//, '') || t}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>搜索标题</span>
+              <input value={sessSearch} placeholder="输入标题/目录搜索…" onChange={(e) => setSessSearch(e.target.value)} />
+            </label>
+          </div>
+          {sessErr && <div className="orch-err">{sessErr}</div>}
+          <div className="orch-sess-list">
+            {filteredSess.slice(0, 200).map((s) => (
+              <div
+                key={s.id}
+                className={'orch-sess-row' + (sessSel?.id === s.id ? ' active' : '')}
+                onClick={() => setSessSel(s)}
+                title={`${s.title}\n${s.directory}\n${s.id}`}
+              >
+                <span className={'dot ' + (s.pendingCount > 0 ? 'run' : 'stop')} />
+                <span className="orch-sess-title">{s.title}</span>
+                <span className="orch-sess-proj">{s.project ? s.project.replace(/^.*\//, '') : '其他'}</span>
+                <button
+                  className={'btn small orch-fav' + (favIds.has(s.id) ? ' on' : '')}
+                  title={favIds.has(s.id) ? '取消收藏' : '收藏会话'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFav(s.id);
+                  }}
+                >
+                  {favIds.has(s.id) ? '★' : '☆'}
+                </button>
+                <button
+                  className="btn small orch-copy"
+                  title="复制会话ID"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    copySid(s.id);
+                  }}
+                >
+                  ⧉
+                </button>
+                <button
+                  className="btn small orch-del"
+                  title="删除会话"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    delSess(s);
+                  }}
+                >
+                  🗑
+                </button>
+              </div>
+            ))}
+            {filteredSess.length === 0 && <div className="muted" style={{ padding: 6 }}>当前筛选下没有会话。</div>}
+          </div>
+          {sessSel && (
+            <div className="orch-run">
+              <div className="orch-run-head">
+                <span className={'dot ' + (sessSel.pendingCount > 0 ? 'run' : 'stop')} />
+                <span className="orch-run-title">{sessSel.title}</span>
+                <span className="pill">{sessSel.agent || 'build'}</span>
+                <span className="muted">{sessSel.todoCount} todo · {sessSel.pendingCount} 进行中</span>
+              </div>
+              <div className="orch-run-proj mono">{sessSel.directory}</div>
+              <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
+                <button
+                  className="btn small primary"
+                  disabled={!onResume}
+                  title="切到该项目的工作台并继续该会话"
+                  onClick={() =>
+                    onResume && onResume([{ id: sessSel.id, title: sessSel.title, dir: sessSel.directory, agent: 'opencode' }])
+                  }
+                >
+                  继续会话
+                </button>
+                <button className="btn small" title="复制会话ID" onClick={() => copySid(sessSel.id)}>
+                  复制ID
+                </button>
+                <button
+                  className="btn small"
+                  title="让主 Agent 先识别该会话，再在原会话内继续执行新任务"
+                  onClick={() => {
+                    api()
+                      .orchestrator.send({
+                        conductorId: activeCidRef.current || 'conductor',
+                        text: `请先调用 get_session_info 工具确认会话 ${sessSel.id}（标题：${sessSel.title}）属于哪个工程及其执行结果，然后在该会话内（dispatch_subagent 的 sessionId 参数）继续执行我后续提出的新任务。会话ID：${sessSel.id}`,
+                      })
+                      .then(() => toast('已交给主 Agent 处理该会话'))
+                      .catch((e: any) => toast('发送失败：' + (e?.message || e), true));
+                  }}
+                >
+                  交给主 Agent
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {llmOpen && (
+        <div className="modal-mask" onClick={() => setLlmOpen(false)}>
+          <div className="modal orch-log-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <span>直连模型设置</span>
+              <div className="spacer" />
+              <button className="btn small" onClick={() => setLlmOpen(false)}>关闭</button>
+            </div>
+            <div className="modal-body">
+              <label className="field">
+                <span>Provider（读取 opencode 配置与内置登录）</span>
+                <select
+                  value={llmCfg.provider || ''}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '__custom__') setLlmCfg((c: any) => ({ ...c, provider: '自定义' }));
+                    else pickProvider(v);
+                  }}
+                >
+                  <option value="">（不选择）</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}（{p.id}）</option>
+                  ))}
+                  <option value="__custom__">自定义…</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>模型名（opencode 配置 + 拉取结果，均可选择）</span>
+                <select
+                  value={modelInOptions ? llmCfg.model : (llmCfg.model ? '__custom__' : '')}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '__custom__') {
+                      setCustomModel(llmCfg.model || '');
+                    } else {
+                      setLlmCfg((c: any) => ({ ...c, model: v }));
+                    }
+                  }}
+                >
+                  <option value="">（请选择或自定义）</option>
+                  {modelOptions.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                  <option value="__custom__">自定义…</option>
+                </select>
+              </label>
+              {!modelInOptions && (
+                <label className="field">
+                  <span>自定义模型名</span>
+                  <input
+                    value={customModel || llmCfg.model || ''}
+                    placeholder="model-name"
+                    onChange={(e) => {
+                      setCustomModel(e.target.value);
+                      setLlmCfg((c: any) => ({ ...c, model: e.target.value }));
+                    }}
+                  />
+                </label>
+              )}
+              <label className="field">
+                <span>Base URL（OpenAI 兼容，以 /v1 结尾）</span>
+                <input value={llmCfg.baseURL || ''} placeholder="https://api.modelverse.cn/v1" onChange={(e) => setLlmCfg((c: any) => ({ ...c, baseURL: e.target.value }))} />
+              </label>
+              <label className="field">
+                <span>API Key（免费模型如 opencode 可留空）</span>
+                <input type="password" value={llmCfg.apiKey || ''} placeholder="sk-…（可为空）" onChange={(e) => setLlmCfg((c: any) => ({ ...c, apiKey: e.target.value }))} />
+              </label>
+              <label className="field">
+                <span>temperature</span>
+                <input type="number" step="0.1" min="0" max="2" value={llmCfg.temperature ?? 0.7} onChange={(e) => setLlmCfg((c: any) => ({ ...c, temperature: Number(e.target.value) }))} />
+              </label>
+              {llmTestMsg && <div className={'llm-msg' + (llmTestMsg.startsWith('连接成功') ? ' ok' : ' err')}>{llmTestMsg}</div>}
+              {llmNotice && <div className="muted" style={{ margin: '6px 0' }}>{llmNotice}</div>}
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button className="btn" disabled={llmTesting} onClick={fetchLlmModels}>{llmTesting ? '拉取中…' : '拉取模型列表'}</button>
+                <button className="btn" disabled={llmTesting} onClick={testLlm}>{llmTesting ? '测试中…' : '测试连接'}</button>
+                <button className="btn primary" disabled={llmSaving || !llmCfg.baseURL || !llmCfg.model} onClick={saveLlm}>
+                  {llmSaving ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showArchive && (
+        <Modal
+          title={`已归档主 Agent（${archived.length}）`}
+          onClose={() => setShowArchive(false)}
+          footer={
+            <button className="btn small" onClick={() => setShowArchive(false)}>
+              关闭
+            </button>
+          }
+        >
+          {archived.length === 0 ? (
+            <div className="muted">暂无归档的主 Agent。</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {archived.map((c) => (
+                <div
+                  key={c.id + String(c.archivedAt || '')}
+                  style={{ display: 'flex', alignItems: 'center', gap: 10, border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px' }}
+                >
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</div>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      消息 {c.messageCount || 0} 条
+                      {c.archivedAt ? ` · 归档于 ${new Date(c.archivedAt).toLocaleString()}` : ''}
+                    </div>
+                  </div>
+                  <button className="btn small" onClick={() => restoreConductor(c)}>
+                    恢复
+                  </button>
+                  <button className="btn small danger" onClick={() => purgeConductor(c, null)}>
+                    彻底删除
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {showLog && (
+        <div className="modal-mask" onClick={() => setShowLog(null)}>
+          <div className="modal orch-log-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <span>运行日志 · {showLog}</span>
+              <div className="spacer" />
+              <button className="btn small" onClick={() => setShowLog(null)}>
+                关闭
+              </button>
+            </div>
+            <pre className="orch-log">{logText}</pre>
+          </div>
+        </div>
+      )}
+      </div>
+    </div>
+  );
+}

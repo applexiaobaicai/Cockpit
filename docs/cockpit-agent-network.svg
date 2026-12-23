@@ -1,0 +1,273 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1160" viewBox="0 0 1600 1160">
+  <defs>
+    <style>
+      text { font-family: 'PingFang SC', 'Hiragino Sans GB', 'SF Pro Display', system-ui, sans-serif; }
+      .mono { font-family: 'SF Mono', 'Menlo', 'Monaco', monospace; }
+      .title { font-size: 30px; font-weight: 700; fill: #f5f8fc; }
+      .subtitle { font-size: 14.5px; fill: #8b97ab; }
+      .box-title { font-size: 14px; font-weight: 600; fill: #a9b9cd; }
+      .small { font-size: 11.5px; fill: #8b97ab; }
+      .body { font-size: 12.5px; fill: #c7d2e0; }
+      .mono-line { font-size: 11.5px; fill: #b8c5d6; }
+      .pill-text { font-size: 11.5px; fill: #cbd5e1; }
+      .edge-label { font-size: 11.5px; font-weight: 600; }
+    </style>
+
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.022" stroke-width="1"/>
+    </pattern>
+
+    <radialGradient id="glowBg" cx="50%" cy="8%" r="75%">
+      <stop offset="0%" stop-color="#26314a" stop-opacity="0.55"/>
+      <stop offset="45%" stop-color="#141a26" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#0d1016" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="gradConductor" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2a2130"/>
+      <stop offset="55%" stop-color="#1b1d2c"/>
+      <stop offset="100%" stop-color="#171d2b"/>
+    </linearGradient>
+
+    <filter id="softGlow" x="-20%" y="-40%" width="140%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="10" flood-color="#f0b35a" flood-opacity="0.18"/>
+    </filter>
+
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5cc8f5"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#f0b35a"/>
+    </marker>
+    <marker id="arrow-up-cyan" viewBox="0 0 10 10" refX="5" refY="1.5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 10 L5 0 L10 10 z" fill="#5cc8f5"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="1160" fill="#0d1016"/>
+  <rect width="1600" height="1160" fill="url(#grid)"/>
+  <rect width="1600" height="1160" fill="url(#glowBg)"/>
+
+  <!-- Header -->
+  <text x="80" y="52" class="title">Cockpit 座舱 · 唯一主 Agent 子任务网络</text>
+  <text x="80" y="80" class="subtitle">唯一根节点（Conductor）负责规划与派发，子 Agent 作为独立叶子节点异步执行，结果经回调收敛回主 Agent</text>
+  <rect x="1214" y="34" width="306" height="40" rx="20" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.65"/>
+  <text x="1367" y="59" text-anchor="middle" font-size="13.5" font-weight="600" fill="#ffd28a">INVARIANT · 逻辑上仅 1 个 Conductor</text>
+
+  <!-- Left: conductor tools -->
+  <rect x="80" y="120" width="300" height="250" rx="16" fill="#121925" stroke="#263244"/>
+  <text x="100" y="150" class="box-title">主 Agent 工具面（主 Agent 的派发入口）</text>
+  <line x1="100" y1="163" x2="360" y2="163" stroke="#223044"/>
+  <text x="100" y="190" class="mono-line"><tspan class="mono" fill="#7dd3fc">dispatch_subagent()</tspan><tspan dx="8" fill="#8b97ab">创建子任务</tspan></text>
+  <text x="100" y="214" class="mono-line"><tspan class="mono">list_targets()</tspan><tspan dx="8" fill="#8b97ab">可选工程</tspan></text>
+  <text x="100" y="238" class="mono-line"><tspan class="mono">list_runs()</tspan><tspan dx="8" fill="#8b97ab">运行状态</tspan></text>
+  <text x="100" y="262" class="mono-line"><tspan class="mono">get_run_log()</tspan><tspan dx="8" fill="#8b97ab">日志尾部</tspan></text>
+  <text x="100" y="286" class="mono-line"><tspan class="mono">abort_run()</tspan><tspan dx="8" fill="#8b97ab">中止运行</tspan></text>
+  <text x="100" y="310" class="mono-line"><tspan class="mono">get_session_info()</tspan><tspan dx="8" fill="#8b97ab">会话归属</tspan></text>
+  <text x="100" y="334" class="mono-line"><tspan class="mono">ingest_task()</tspan><tspan dx="8" fill="#8b97ab">解析任务源</tspan></text>
+  <text x="100" y="357" font-size="11.2" fill="#f0b35a">→ 直调 dispatch()；curl 则走本机 Bus :5272</text>
+
+  <!-- Right: invariants -->
+  <rect x="1220" y="120" width="300" height="250" rx="16" fill="#121925" stroke="#263244"/>
+  <text x="1240" y="150" class="box-title">唯一主 Agent · 设计约束</text>
+  <line x1="1240" y1="163" x2="1500" y2="163" stroke="#223044"/>
+  <text x="1240" y="188" class="body"><tspan fill="#f0b35a">①</tspan><tspan dx="6">单实例单逻辑会话：仅 1 个 Conductor</tspan></text>
+  <text x="1240" y="213" class="body"><tspan fill="#f0b35a">②</tspan><tspan dx="6">子 Agent 无派发权，不递归建节点</tspan></text>
+  <text x="1240" y="238" class="body"><tspan fill="#f0b35a">③</tspan><tspan dx="6">节点间无直连边，不互相通信</tspan></text>
+  <text x="1240" y="263" class="body"><tspan fill="#f0b35a">④</tspan><tspan dx="6">所有协调只经 Conductor 收敛</tspan></text>
+  <text x="1240" y="288" class="body"><tspan fill="#f0b35a">⑤</tspan><tspan dx="6">每次派发 = 1 个 Run，可续跑会话</tspan></text>
+  <text x="1240" y="313" class="body"><tspan fill="#f0b35a">⑥</tspan><tspan dx="6">唯一性属编排面；UI/curl 可旁路手派</tspan></text>
+  <text x="1240" y="352" font-size="11.5" fill="#f0b35a">拓扑：星型 / Hub-and-Spoke（根 = Conductor）</text>
+
+  <!-- User -->
+  <rect x="650" y="112" width="300" height="62" rx="14" fill="#172033" stroke="#334155"/>
+  <text x="800" y="138" text-anchor="middle" font-size="15" font-weight="600" fill="#e6edf6">用户 / 任务源</text>
+  <text x="800" y="158" text-anchor="middle" font-size="11.5" fill="#8b97ab">目标 · URL · 文本 · ses_ 会话 ID</text>
+  <line x1="800" y1="174" x2="800" y2="208" stroke="#5cc8f5" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+  <text x="812" y="196" class="edge-label" fill="#7dd3fc">输入目标 / 新任务</text>
+
+  <!-- Conductor -->
+  <rect x="420" y="212" width="760" height="146" rx="18" fill="url(#gradConductor)" stroke="#f0b35a" stroke-width="2.2" filter="url(#softGlow)"/>
+  <circle cx="464" cy="262" r="22" fill="#f0b35a" fill-opacity="0.14" stroke="#f0b35a" stroke-opacity="0.8"/>
+  <text x="464" y="269" text-anchor="middle" font-size="19" font-weight="700" fill="#ffd695">C</text>
+  <text x="500" y="254" font-size="23" font-weight="700" fill="#ffd695">Conductor · 唯一主 Agent</text>
+  <rect x="1030" y="232" width="126" height="24" rx="12" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.45"/>
+  <text x="1093" y="248" text-anchor="middle" font-size="11" font-weight="600" fill="#ffd695">单例 / 常驻主会话</text>
+  <text x="500" y="278" font-size="12.5" fill="#cbd5e1">每实例仅 1 个 · 唯一持有用户会话 · 唯一规划 / 派发 / 验收 / 续派决策者</text>
+  <g font-size="11.5" fill="#cbd5e1" text-anchor="middle">
+    <rect x="500" y="292" width="92" height="26" rx="13" fill="#1c2433" stroke="#334155"/>
+    <text x="546" y="309">规划拆解</text>
+    <rect x="602" y="292" width="118" height="26" rx="13" fill="#1c2433" stroke="#334155"/>
+    <text x="661" y="309">选择工程 / 工具</text>
+    <rect x="730" y="292" width="86" height="26" rx="13" fill="#1c2433" stroke="#334155"/>
+    <text x="773" y="309">核对回调</text>
+    <rect x="826" y="292" width="86" height="26" rx="13" fill="#1c2433" stroke="#334155"/>
+    <text x="869" y="309">总结答复</text>
+    <rect x="922" y="292" width="86" height="26" rx="13" fill="#1c2433" stroke="#334155"/>
+    <text x="965" y="309">决定续派</text>
+  </g>
+  <text x="500" y="342" font-size="11.5" fill="#8b97ab">上下文：system prompt + AGENTS.md + llmMessages（内存 ↔ conductor-chat.json 持久化）</text>
+
+  <!-- Conductor <-> Orchestrator edges -->
+  <line x1="600" y1="358" x2="600" y2="422" stroke="#5cc8f5" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+  <rect x="514" y="372" width="172" height="24" rx="12" fill="#10202b" stroke="#2b5f76"/>
+  <text x="600" y="389" text-anchor="middle" class="edge-label" fill="#7dd3fc">① 工具调用 / 发起派发</text>
+
+  <line x1="1150" y1="424" x2="1150" y2="360" stroke="#f0b35a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow-amber)"/>
+  <rect x="1058" y="372" width="184" height="24" rx="12" fill="#2a2113" stroke="#7a5a24"/>
+  <text x="1150" y="389" text-anchor="middle" class="edge-label" fill="#f0b35a">④ 完成回调注入主会话</text>
+
+  <!-- Orchestrator container -->
+  <rect x="80" y="426" width="1440" height="234" rx="18" fill="#101722" stroke="#263244"/>
+  <text x="104" y="454" font-size="15" font-weight="600" fill="#8bd8ff">Orchestrator 宿主引擎 · 确定性调度基础设施（不是 Agent，不做任务决策）</text>
+  <text x="1496" y="454" text-anchor="end" font-size="11.5" fill="#64748b">单进程 · 本地 HTTP · 子进程托管</text>
+
+  <!-- P1 Bus -->
+  <rect x="104" y="472" width="460" height="116" rx="12" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="120" y="495" font-size="12.5" font-weight="600" fill="#a9b9cd">Dispatch Bus · 127.0.0.1:5272 (+自动换端口)</text>
+  <text x="120" y="518" class="mono-line">GET  /cockpit/targets · /runs · /run</text>
+  <text x="120" y="540" class="mono-line">POST /cockpit/dispatch · /ingest</text>
+  <text x="120" y="566" font-size="11" fill="#7b8aa0">只承载派发 / 查询请求；无自主决策</text>
+
+  <!-- P2 Runner -->
+  <rect x="580" y="472" width="430" height="116" rx="12" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="596" y="495" font-size="12.5" font-weight="600" fill="#a9b9cd">Run Runner / Registry</text>
+  <text x="596" y="518" class="mono-line">runs: Map&lt;runId, Run&gt;</text>
+  <text x="596" y="539" class="mono-line">dispatch → spawn(tool, cwd=project)</text>
+  <text x="596" y="560" class="mono-line">status: running → done | error | aborted</text>
+  <text x="596" y="581" font-size="11" fill="#7b8aa0">opencode 30m 超时 · 3s 兜底轮询 · exit 触发收尾</text>
+
+  <line x1="564" y1="530" x2="578" y2="530" stroke="#5cc8f5" stroke-width="1.8" marker-end="url(#arrow-cyan)"/>
+
+  <!-- P3 Callback Injector -->
+  <rect x="1026" y="472" width="470" height="116" rx="12" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="1042" y="495" font-size="12.5" font-weight="600" fill="#a9b9cd">Callback Injector</text>
+  <text x="1042" y="518" class="mono-line">onRunFinished(run)</text>
+  <text x="1042" y="539" class="mono-line">取 result 尾部摘要（≤2500 字）</text>
+  <text x="1042" y="560" class="mono-line">sendToConductor(summary) 注入主会话</text>
+  <text x="1042" y="581" font-size="11" fill="#7b8aa0">触发 Conductor 下一轮核对 / 续派</text>
+
+  <line x1="1010" y1="530" x2="1024" y2="530" stroke="#f0b35a" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-amber)"/>
+
+  <!-- Persistence strip -->
+  <text x="104" y="627" font-size="11.5" fill="#94a3b8">持久化 / 可观测：</text>
+  <rect x="216" y="608" width="392" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
+  <text x="228" y="629" class="mono-line" font-size="11">conductor-chat.json ↔ 主 Agent 会话历史</text>
+  <rect x="618" y="608" width="310" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
+  <text x="630" y="629" class="mono-line" font-size="11">devdeck.json → orchestrator.runs</text>
+  <rect x="938" y="608" width="230" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
+  <text x="950" y="629" class="mono-line" font-size="11">logs/run_&lt;id&gt;.log</text>
+  <rect x="1178" y="608" width="318" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
+  <text x="1190" y="629" class="mono-line" font-size="11">OpenCode DB → session / message</text>
+
+  <!-- Subagent network container -->
+  <rect x="80" y="680" width="1440" height="376" rx="18" fill="#0f1620" stroke="#263244"/>
+  <text x="104" y="710" font-size="15" font-weight="600" fill="#8bd8ff">子 Agent 执行池 · 子任务网络（星型扇出 / 回调收敛；节点间无横向边）</text>
+
+  <!-- Dispatch fan-out curves -->
+  <g fill="none" stroke="#5cc8f5" stroke-width="1.8" stroke-opacity="0.85">
+    <path d="M650 748 C650 780 251 774 251 808" marker-end="url(#arrow-cyan)"/>
+    <path d="M650 748 C650 780 605 774 605 808" marker-end="url(#arrow-cyan)"/>
+    <path d="M650 748 C650 780 959 774 959 808" marker-end="url(#arrow-cyan)"/>
+    <path d="M650 748 C650 780 1313 774 1313 808" marker-end="url(#arrow-cyan)"/>
+  </g>
+  <line x1="650" y1="660" x2="650" y2="748" stroke="#5cc8f5" stroke-width="2"/>
+  <circle cx="650" cy="748" r="4" fill="#5cc8f5"/>
+
+  <!-- Callback fan-in curves -->
+  <g fill="none" stroke="#f0b35a" stroke-width="1.8" stroke-dasharray="7 5" stroke-opacity="0.88">
+    <path d="M287 812 C287 778 1250 782 1250 750" marker-end="url(#arrow-amber)"/>
+    <path d="M641 812 C641 778 1250 782 1250 750" marker-end="url(#arrow-amber)"/>
+    <path d="M995 812 C995 778 1250 782 1250 750" marker-end="url(#arrow-amber)"/>
+    <path d="M1349 812 C1349 778 1250 782 1250 750" marker-end="url(#arrow-amber)"/>
+  </g>
+  <line x1="1250" y1="748" x2="1250" y2="662" stroke="#f0b35a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow-amber)"/>
+  <circle cx="1250" cy="748" r="4" fill="#f0b35a"/>
+
+  <!-- Cards -->
+  <!-- T1 -->
+  <rect x="104" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="122" y="842" font-size="14" font-weight="600" fill="#e6edf6">T1 · 子任务节点</text>
+  <rect x="338" y="826" width="78" height="22" rx="11" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55"/>
+  <text x="377" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">running</text>
+  <line x1="122" y1="856" x2="416" y2="856" stroke="#223044"/>
+  <text x="122" y="880" class="mono-line"><tspan fill="#7e8da3">tool</tspan><tspan dx="14" fill="#d6e0ec">opencode</tspan></text>
+  <text x="122" y="902" class="mono-line"><tspan fill="#7e8da3">project</tspan><tspan dx="8" fill="#d6e0ec">~/Documents/workspace/airedge</tspan></text>
+  <text x="122" y="924" class="mono-line"><tspan fill="#7e8da3">run</tspan><tspan dx="18" fill="#d6e0ec">run_mxspwoxa_iyft</tspan></text>
+  <text x="122" y="946" class="mono-line"><tspan fill="#7e8da3">session</tspan><tspan dx="6" fill="#d6e0ec">ses_d77c37e89ffe… 可续跑</tspan></text>
+  <text x="122" y="968" class="mono-line"><tspan fill="#7e8da3">scope</tspan><tspan dx="10" fill="#d6e0ec">依赖升级 / 安装验证</tspan></text>
+  <text x="122" y="990" class="mono-line"><tspan fill="#7e8da3">output</tspan><tspan dx="6" fill="#d6e0ec">stdout JSON → run 日志</tspan></text>
+  <rect x="120" y="998" width="298" height="18" rx="9" fill="#38bdf8" fill-opacity="0.06" stroke="#2a4a5e"/>
+  <text x="269" y="1011" text-anchor="middle" font-size="10" fill="#9cc7db">隔离目录执行 · 完成后由系统自动回调</text>
+
+  <!-- T2 -->
+  <rect x="458" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="476" y="842" font-size="14" font-weight="600" fill="#e6edf6">T2 · 子任务节点</text>
+  <rect x="692" y="826" width="78" height="22" rx="11" fill="#22c55e" fill-opacity="0.12" stroke="#22c55e" stroke-opacity="0.5"/>
+  <text x="731" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#86efac">done</text>
+  <line x1="476" y1="856" x2="770" y2="856" stroke="#223044"/>
+  <text x="476" y="880" class="mono-line"><tspan fill="#7e8da3">tool</tspan><tspan dx="14" fill="#d6e0ec">claude</tspan></text>
+  <text x="476" y="902" class="mono-line"><tspan fill="#7e8da3">project</tspan><tspan dx="8" fill="#d6e0ec">~/Documents/workspace_3/airedge_dqa</tspan></text>
+  <text x="476" y="924" class="mono-line"><tspan fill="#7e8da3">run</tspan><tspan dx="18" fill="#d6e0ec">run_mxp0a91b_…</tspan></text>
+  <text x="476" y="946" class="mono-line"><tspan fill="#7e8da3">session</tspan><tspan dx="6" fill="#d6e0ec">—（CLI 子进程）</tspan></text>
+  <text x="476" y="968" class="mono-line"><tspan fill="#7e8da3">scope</tspan><tspan dx="10" fill="#d6e0ec">回归测试 / 静态检查</tspan></text>
+  <text x="476" y="990" class="mono-line"><tspan fill="#7e8da3">output</tspan><tspan dx="6" fill="#d6e0ec">exit=0 · result 摘要</tspan></text>
+  <rect x="474" y="998" width="298" height="18" rx="9" fill="#22c55e" fill-opacity="0.05" stroke="#26553a"/>
+  <text x="623" y="1011" text-anchor="middle" font-size="10" fill="#9fd6b3">CLI 子进程退出即触发完成回调</text>
+
+  <!-- T3 -->
+  <rect x="812" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
+  <text x="830" y="842" font-size="14" font-weight="600" fill="#e6edf6">T3 · 子任务节点</text>
+  <rect x="1046" y="826" width="78" height="22" rx="11" fill="#ef4444" fill-opacity="0.12" stroke="#ef4444" stroke-opacity="0.5"/>
+  <text x="1085" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fca5a5">error</text>
+  <line x1="830" y1="856" x2="1124" y2="856" stroke="#223044"/>
+  <text x="830" y="880" class="mono-line"><tspan fill="#7e8da3">tool</tspan><tspan dx="14" fill="#d6e0ec">omp</tspan></text>
+  <text x="830" y="902" class="mono-line"><tspan fill="#7e8da3">project</tspan><tspan dx="8" fill="#d6e0ec">~/Documents/workspace/专利</tspan></text>
+  <text x="830" y="924" class="mono-line"><tspan fill="#7e8da3">run</tspan><tspan dx="18" fill="#d6e0ec">run_mxp9c4de_…</tspan></text>
+  <text x="830" y="946" class="mono-line"><tspan fill="#7e8da3">session</tspan><tspan dx="6" fill="#d6e0ec">—</tspan></text>
+  <text x="830" y="968" class="mono-line"><tspan fill="#7e8da3">scope</tspan><tspan dx="10" fill="#d6e0ec">文档检索 / 资料整理</tspan></text>
+  <text x="830" y="990" class="mono-line"><tspan fill="#7e8da3">output</tspan><tspan dx="6" fill="#d6e0ec">非零退出码 / 进程错误</tspan></text>
+  <rect x="828" y="998" width="298" height="18" rx="9" fill="#ef4444" fill-opacity="0.05" stroke="#5b2b2b"/>
+  <text x="977" y="1011" text-anchor="middle" font-size="10" fill="#e3b0b0">失败同样回调，由 Conductor 决策重派</text>
+
+  <!-- T4 -->
+  <rect x="1166" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#4a3f7a"/>
+  <text x="1184" y="842" font-size="14" font-weight="600" fill="#e6edf6">T4 · 续派子任务</text>
+  <rect x="1400" y="826" width="78" height="22" rx="11" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55"/>
+  <text x="1439" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">running</text>
+  <line x1="1184" y1="856" x2="1478" y2="856" stroke="#2b2a48"/>
+  <text x="1184" y="880" class="mono-line"><tspan fill="#7e8da3">tool</tspan><tspan dx="14" fill="#d6e0ec">opencode</tspan></text>
+  <text x="1184" y="902" class="mono-line"><tspan fill="#7e8da3">project</tspan><tspan dx="8" fill="#d6e0ec">~/Documents/workspace/airedge</tspan></text>
+  <text x="1184" y="924" class="mono-line"><tspan fill="#7e8da3">run</tspan><tspan dx="18" fill="#d6e0ec">run_mxp93f0c_…</tspan></text>
+  <text x="1184" y="946" class="mono-line"><tspan fill="#7e8da3">session</tspan><tspan dx="6" fill="#c4b5fd">续跑 T1 的 ses_d77c…</tspan></text>
+  <text x="1184" y="968" class="mono-line"><tspan fill="#7e8da3">scope</tspan><tspan dx="10" fill="#d6e0ec">修复验收未通过项</tspan></text>
+  <text x="1184" y="990" class="mono-line"><tspan fill="#7e8da3">trigger</tspan><tspan dx="6" fill="#c4b5fd">T1 回调后由 Conductor 续派</tspan></text>
+  <rect x="1182" y="998" width="298" height="18" rx="9" fill="#7c5cff" fill-opacity="0.06" stroke="#3d3566"/>
+  <text x="1331" y="1011" text-anchor="middle" font-size="10" fill="#b9aee6">仍由唯一 Conductor 发起，不形成子 Agent 递归树</text>
+
+  <!-- Bottom note inside container -->
+  <text x="800" y="1048" text-anchor="middle" font-size="11.8" font-weight="600" fill="#e3a857">✕ 子 Agent ↔ 子 Agent 无直接通信边 · 子 Agent 无派发权 / 不递归建节点 · 任务依赖由 Conductor 基于回调隐式编排 · 同一 ses_ 会话可被多次 Run 续跑</text>
+
+  <!-- Legend -->
+  <g>
+    <rect x="80" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
+    <line x1="98" y1="1102" x2="128" y2="1102" stroke="#5cc8f5" stroke-width="2"/>
+    <text x="140" y="1097" font-size="12" font-weight="600" fill="#7dd3fc">① 工具调用 / 派发请求</text>
+    <text x="140" y="1115" font-size="11" fill="#8b97ab">Conductor → Orchestrator Bus</text>
+
+    <rect x="444" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
+    <line x1="462" y1="1102" x2="492" y2="1102" stroke="#5cc8f5" stroke-width="2" stroke-dasharray="2 0"/>
+    <text x="504" y="1097" font-size="12" font-weight="600" fill="#7dd3fc">② 扇出派发 / spawn</text>
+    <text x="504" y="1115" font-size="11" fill="#8b97ab">Orchestrator → 子任务 Run（异步）</text>
+
+    <rect x="808" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
+    <line x1="826" y1="1102" x2="856" y2="1102" stroke="#f0b35a" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="868" y="1097" font-size="12" font-weight="600" fill="#f0b35a">③ 结果回调 / 摘要回传</text>
+    <text x="868" y="1115" font-size="11" fill="#8b97ab">子任务 Run → Callback Injector</text>
+
+    <rect x="1172" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
+    <line x1="1190" y1="1102" x2="1220" y2="1102" stroke="#f0b35a" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="1232" y="1097" font-size="12" font-weight="600" fill="#f0b35a">④ 完成回调注入主会话</text>
+    <text x="1232" y="1115" font-size="11" fill="#8b97ab">Callback Injector → Conductor（驱动续派）</text>
+  </g>
+</svg>

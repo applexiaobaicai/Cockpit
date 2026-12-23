@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1220" viewBox="0 0 1800 1220">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#070d1a"/><stop offset="0.55" stop-color="#0b1324"/><stop offset="1" stop-color="#0a1020"/>
+  </linearGradient>
+  <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+    <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000000" flood-opacity="0.35"/>
+  </filter>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+  </marker>
+  <marker id="arrB" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8"/>
+  </marker>
+  <marker id="arrP" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#f472b6"/>
+  </marker>
+  <marker id="arrG" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399"/>
+  </marker>
+  <marker id="arrA" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+  </marker>
+  <marker id="arrV" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="#a78bfa"/>
+  </marker>
+</defs>
+<rect width="1800" height="1220" fill="url(#bg)"/>
+<text x="60" y="56" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="32" font-weight="700" fill="#f8fafc" text-anchor="start" opacity="1">Cockpit 主 Agent 记忆碎片化 × 上下文压缩 · 技术架构</text>
+<text x="60" y="88" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="400" fill="#8aa0bd" text-anchor="start" opacity="1">舍远取近 · 任务碎片索引 · 权重归一化 · 命中激活强化 · 多级上下文缓存</text>
+<rect x="60" y="104" width="1680" height="1" rx="0" fill="#1e293b" stroke="none" stroke-width="0" opacity="1"/>
+<rect x="60" y="120" width="24" height="22" rx="6" fill="#38bdf8" opacity="0.22"/>
+<text x="72" y="136" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#38bdf8" text-anchor="middle" opacity="1">1</text>
+<text x="94" y="136" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#38bdf8" text-anchor="start" opacity="1">触发层：主 Agent / 任意子 Agent</text>
+<rect x="60" y="148" width="390" height="82" rx="14" fill="#0f1a2e" stroke="#38bdf8" stroke-width="1.8" opacity="1"/>
+<rect x="60" y="160" width="4" height="58" rx="2" fill="#38bdf8" opacity="0.9"/>
+<text x="80" y="178" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">用户消息 / 明确强调</text>
+<text x="80" y="204" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">关键词 · 重复陈述 · runId · 项目线索</text>
+<rect x="474" y="148" width="390" height="82" rx="14" fill="#0f1a2e" stroke="#38bdf8" stroke-width="1.8" opacity="1"/>
+<rect x="474" y="160" width="4" height="58" rx="2" fill="#38bdf8" opacity="0.9"/>
+<text x="494" y="178" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">主 Agent · dispatch_subagent</text>
+<text x="494" y="204" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">发起新任务 → runId + 任务上下文</text>
+<rect x="888" y="148" width="392" height="82" rx="14" fill="#0f1a2e" stroke="#38bdf8" stroke-width="1.8" opacity="1"/>
+<rect x="888" y="160" width="4" height="58" rx="2" fill="#38bdf8" opacity="0.9"/>
+<text x="908" y="178" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">子 Agent · HTTP /cockpit/dispatch</text>
+<text x="908" y="204" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">parentId 继承主 Agent / 任务树</text>
+<rect x="1304" y="148" width="436" height="82" rx="14" fill="#0f1a2e" stroke="#38bdf8" stroke-width="1.8" opacity="1"/>
+<rect x="1304" y="160" width="4" height="58" rx="2" fill="#38bdf8" opacity="0.9"/>
+<text x="1324" y="178" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">任务回调 / 续跑 wake / recall_memory</text>
+<text x="1324" y="204" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">runId 精确命中 · 唤起碎片上下文</text>
+<rect x="60" y="248" width="24" height="22" rx="6" fill="#a78bfa" opacity="0.22"/>
+<text x="72" y="264" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#a78bfa" text-anchor="middle" opacity="1">2</text>
+<text x="94" y="264" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#a78bfa" text-anchor="start" opacity="1">记忆生成与线索抽取</text>
+<rect x="60" y="276" width="520" height="132" rx="14" fill="#0f1a2e" stroke="#a78bfa" stroke-width="1.8" opacity="1"/>
+<rect x="60" y="288" width="4" height="108" rx="2" fill="#a78bfa" opacity="0.9"/>
+<text x="80" y="306" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">确定性线索抽取（不阻塞）</text>
+<text x="80" y="332" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">目标 / 约束 / 验收标准 / 决策 / 产物</text>
+<text x="80" y="351" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">project 路径 · 文件 · 符号 · 关键词 · runId</text>
+<text x="80" y="370" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">父对话近景快照 + 父碎片摘要（不含全量历史）</text>
+<rect x="608" y="276" width="430" height="132" rx="14" fill="#0f1a2e" stroke="#a78bfa" stroke-width="1.8" opacity="1"/>
+<rect x="608" y="288" width="4" height="108" rx="2" fill="#a78bfa" opacity="0.9"/>
+<text x="628" y="306" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">强调检测 / 重复浮现</text>
+<text x="628" y="332" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">记住 / 重要 / 必须 / 不要忘 / 铁律</text>
+<text x="628" y="351" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">事实重复出现 → emphasisCount++</text>
+<text x="628" y="370" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">等级升级：L1 普通 → L5 铁律</text>
+<rect x="1066" y="276" width="674" height="132" rx="14" fill="#0f1a2e" stroke="#c084fc" stroke-width="1.8" opacity="1"/>
+<rect x="1066" y="288" width="4" height="108" rx="2" fill="#c084fc" opacity="0.9"/>
+<text x="1086" y="306" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">任务记忆碎片  frag_&lt;runId&gt;</text>
+<text x="1086" y="332" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">summary + facts[{kind, text, level, hits}] + entities{files, symbols, runIds}</text>
+<text x="1086" y="351" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">links[parent / child / callback / same_project] + stats{hits, level, rawWeight}</text>
+<text x="1086" y="370" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">每个新 run 独立碎片，按任务 id 建立记忆索引</text>
+<rect x="60" y="436" width="24" height="22" rx="6" fill="#34d399" opacity="0.22"/>
+<text x="72" y="452" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#34d399" text-anchor="middle" opacity="1">3</text>
+<text x="94" y="452" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#34d399" text-anchor="start" opacity="1">持久化 · 每个主 Agent 独立目录  conductors/&lt;cid&gt;/memory/</text>
+<rect x="60" y="464" width="1680" height="150" rx="16" fill="#0a1a18" stroke="#1f5c4c" stroke-width="1.4" opacity="1" stroke-dasharray="6 6"/>
+<rect x="84" y="480" width="390" height="116" rx="14" fill="#0d211e" stroke="#34d399" stroke-width="1.8" opacity="1"/>
+<rect x="84" y="492" width="4" height="92" rx="2" fill="#34d399" opacity="0.9"/>
+<text x="104" y="510" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">index.json</text>
+<text x="104" y="536" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">byTaskId · byParent → child</text>
+<text x="104" y="555" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">byProject · keyword / entity 倒排</text>
+<text x="104" y="574" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">支撑 O(1) runId 命中与线索检索</text>
+<rect x="494" y="480" width="400" height="116" rx="14" fill="#0d211e" stroke="#34d399" stroke-width="1.8" opacity="1"/>
+<rect x="494" y="492" width="4" height="92" rx="2" fill="#34d399" opacity="0.9"/>
+<text x="514" y="510" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">fragments/frag_&lt;runId&gt;.json</text>
+<text x="514" y="536" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">facts · level · emphasis · hits</text>
+<text x="514" y="555" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">rawWeight · links · sourceMsgRange</text>
+<text x="514" y="574" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">碎片完整内容，可被重新激活</text>
+<rect x="914" y="480" width="340" height="116" rx="14" fill="#0d211e" stroke="#34d399" stroke-width="1.8" opacity="1"/>
+<rect x="914" y="492" width="4" height="92" rx="2" fill="#34d399" opacity="0.9"/>
+<text x="934" y="510" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">hits.jsonl</text>
+<text x="934" y="536" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">命中 / 强化 / 升级审计</text>
+<text x="934" y="555" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">cue · score · turnId · ts</text>
+<text x="934" y="574" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">用于持久化记忆命中模型</text>
+<rect x="1274" y="480" width="442" height="116" rx="14" fill="#0d211e" stroke="#34d399" stroke-width="1.8" opacity="1"/>
+<rect x="1274" y="492" width="4" height="92" rx="2" fill="#34d399" opacity="0.9"/>
+<text x="1294" y="510" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">memory.json（长期记忆摘要）</text>
+<text x="1294" y="536" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">旧回合折叠：符合人类记忆「舍远取近」</text>
+<text x="1294" y="555" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">条目带 level / weight / refs → fragId</text>
+<text x="1294" y="574" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">原始 messages.json 完整保留不回写</text>
+<rect x="60" y="632" width="24" height="22" rx="6" fill="#fbbf24" opacity="0.22"/>
+<text x="72" y="648" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#fbbf24" text-anchor="middle" opacity="1">4</text>
+<text x="94" y="648" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#fbbf24" text-anchor="start" opacity="1">命中模型与权重引擎</text>
+<rect x="60" y="660" width="1040" height="400" rx="16" fill="#161208" stroke="#5c451a" stroke-width="1.4" opacity="1" stroke-dasharray="6 6"/>
+<rect x="84" y="682" width="300" height="86" rx="14" fill="#1d1708" stroke="#fbbf24" stroke-width="1.8" opacity="1"/>
+<rect x="84" y="694" width="4" height="62" rx="2" fill="#fbbf24" opacity="0.9"/>
+<text x="104" y="712" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">线索匹配 Cue</text>
+<text x="104" y="738" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">runId 精确 = 3.0 · 项目 = 2.0</text>
+<text x="104" y="757" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">标题/关键词 = 1.5 · 实体/文本重叠 ≈ 1.0</text>
+<rect x="436" y="682" width="300" height="86" rx="14" fill="#1d1708" stroke="#fbbf24" stroke-width="1.8" opacity="1"/>
+<rect x="436" y="694" width="4" height="62" rx="2" fill="#fbbf24" opacity="0.9"/>
+<text x="456" y="712" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">命中评分</text>
+<text x="456" y="738" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">cueScore = match × p_i × recencyBoost</text>
+<text x="456" y="757" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">× (1 + linkBoost) → Top-K / 阈值</text>
+<rect x="788" y="682" width="288" height="86" rx="14" fill="#1d1708" stroke="#fbbf24" stroke-width="1.8" opacity="1"/>
+<rect x="788" y="694" width="4" height="62" rx="2" fill="#fbbf24" opacity="0.9"/>
+<text x="808" y="712" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">权重归一化</text>
+<text x="808" y="738" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">raw_i → p_i = raw_i / Σ raw_j</text>
+<text x="808" y="757" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">候选池内归一化；等级越高 p_i 越高</text>
+<rect x="436" y="812" width="300" height="86" rx="14" fill="#1d1708" stroke="#fbbf24" stroke-width="1.8" opacity="1"/>
+<rect x="436" y="824" width="4" height="62" rx="2" fill="#fbbf24" opacity="0.9"/>
+<text x="456" y="842" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">命中强化 Reinforce</text>
+<text x="456" y="868" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">hits++ · lastHitAt = now</text>
+<text x="456" y="887" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">emphasis 升级 → level↑ · 共现 links 加深</text>
+<rect x="788" y="812" width="288" height="86" rx="14" fill="#1d1708" stroke="#fbbf24" stroke-width="1.8" opacity="1"/>
+<rect x="788" y="824" width="4" height="62" rx="2" fill="#fbbf24" opacity="0.9"/>
+<text x="808" y="842" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">压缩淘汰 / 降级</text>
+<text x="808" y="868" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">按 p_i 从低到高淘汰或降级</text>
+<text x="808" y="887" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#9fb0c8" text-anchor="start" opacity="1">高等级 → 丢弃权重更低、半衰期更长</text>
+<rect x="84" y="928" width="992" height="112" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2" opacity="1"/>
+<text x="104" y="956" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700" fill="#fbbf24" text-anchor="start" opacity="1">权重公式</text>
+<text x="104" y="982" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#cbd5e1" text-anchor="start" opacity="1">raw_i = base_i × f(level_i) × (1 + α·ln(1+hits_i)) × (1 + β·emphasis_i) × r(age_i, level_i) × (1 + γ·link_i)</text>
+<text x="104" y="1006" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#94a3b8" text-anchor="start" opacity="1">r(age, level) = 0.5 ^ (age / halfLife(level))        f(level) 递增：L1 &lt; L2 &lt; L3 &lt; L4 &lt; L5（铁律）</text>
+<text x="104" y="1028" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="400" fill="#7f93ad" text-anchor="start" opacity="1">归一化：p_i = raw_i / Σ_j raw_j，仅在同一候选池（压缩或召回）内生效；命中/强调/等级变化均原子落盘</text>
+<line x1="384" y1="725" x2="432" y2="725" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrA)"/>
+<line x1="736" y1="725" x2="784" y2="725" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrA)"/>
+<path d="M 932 768 L 932 790 L 590 790 L 590 808" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrA)"/>
+<line x1="932" y1="768" x2="932" y2="808" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrA)"/>
+<text x="84" y="1040" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#8a7a45" text-anchor="start" opacity="1">索引命中：index.json → byTaskId / 关键词 / 实体</text>
+<rect x="1140" y="632" width="24" height="22" rx="6" fill="#f472b6" opacity="0.22"/>
+<text x="1152" y="648" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#f472b6" text-anchor="middle" opacity="1">5</text>
+<text x="1174" y="648" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#f472b6" text-anchor="start" opacity="1">上下文组装 &amp; 缓存</text>
+<rect x="1140" y="660" width="600" height="400" rx="16" fill="#170c14" stroke="#5c2440" stroke-width="1.4" opacity="1" stroke-dasharray="6 6"/>
+<rect x="1164" y="680" width="552" height="50" rx="14" fill="#1f0f1a" stroke="#f472b6" stroke-width="1.8" opacity="1"/>
+<rect x="1164" y="692" width="4" height="26" rx="2" fill="#f472b6" opacity="0.9"/>
+<text x="1184" y="710" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">system：conductorBrief + 长期记忆摘要</text>
+<rect x="1164" y="742" width="552" height="50" rx="14" fill="#1f0f1a" stroke="#fb7185" stroke-width="1.8" opacity="1"/>
+<rect x="1164" y="754" width="4" height="26" rx="2" fill="#fb7185" opacity="0.9"/>
+<text x="1184" y="772" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">激活记忆块 ≤ 6K：命中碎片摘要 / facts / 产物</text>
+<rect x="1164" y="804" width="552" height="50" rx="14" fill="#1f0f1a" stroke="#f472b6" stroke-width="1.8" opacity="1"/>
+<rect x="1164" y="816" width="4" height="26" rx="2" fill="#f472b6" opacity="0.9"/>
+<text x="1184" y="834" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">近景视图：工具结果 &amp; 长回复头尾压缩 · 32K 预算</text>
+<rect x="1164" y="866" width="552" height="50" rx="14" fill="#1f0f1a" stroke="#f472b6" stroke-width="1.8" opacity="1"/>
+<rect x="1164" y="878" width="4" height="26" rx="2" fill="#f472b6" opacity="0.9"/>
+<text x="1184" y="896" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15.5" font-weight="700" fill="#f1f5f9" text-anchor="start" opacity="1">最新 user / callback 消息</text>
+<rect x="1164" y="930" width="552" height="40" rx="10" fill="#0f172a" stroke="#4b5563" stroke-width="1.2" opacity="1"/>
+<text x="1184" y="956" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#cbd5e1" text-anchor="start" opacity="1">缓存 L1 视图 WeakMap + 长度缓存 · L2 碎片 LRU · L3 磁盘索引</text>
+<line x1="1440" y1="730" x2="1440" y2="738" stroke="#f472b6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arrP)"/>
+<line x1="1440" y1="792" x2="1440" y2="800" stroke="#f472b6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arrP)"/>
+<line x1="1440" y1="854" x2="1440" y2="862" stroke="#f472b6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arrP)"/>
+<line x1="1440" y1="916" x2="1440" y2="926" stroke="#f472b6" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arrP)"/>
+<rect x="60" y="1096" width="24" height="22" rx="6" fill="#60a5fa" opacity="0.22"/>
+<text x="72" y="1112" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="700" fill="#60a5fa" text-anchor="middle" opacity="1">6</text>
+<text x="94" y="1112" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="15" font-weight="700" fill="#60a5fa" text-anchor="start" opacity="1">运行时与请求出口</text>
+<rect x="60" y="1124" width="1040" height="68" rx="14" fill="#0c1628" stroke="#274164" stroke-width="1.4" opacity="1"/>
+<text x="84" y="1152" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a9bdd8" text-anchor="start" opacity="1">runs 任务树：runId → conductorId / parentId / callbackTargets     当前回合激活列表 = 命中碎片 + 注入预算</text>
+<text x="84" y="1174" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#a9bdd8" text-anchor="start" opacity="1">隔离：每个主 Agent 独立 token / 目录 / 索引；子任务强制继承父任务主 Agent，跨主 Agent 不可见、不可回调</text>
+<rect x="1140" y="1108" width="600" height="84" rx="14" fill="#1b1024" stroke="#f472b6" stroke-width="2" opacity="1"/>
+<text x="1166" y="1138" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="17" font-weight="700" fill="#fdf2f8" text-anchor="start" opacity="1">→ 上游模型请求</text>
+<text x="1166" y="1164" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13.5" font-weight="400" fill="#f9a8d4" text-anchor="start" opacity="1">稳定前缀 + 激活记忆块 + 近景视图 + 最新消息（体积有界）</text>
+<path d="M 1440 1040 L 1440 1104" fill="none" stroke="#f472b6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrP)"/>
+<line x1="255" y1="230" x2="255" y2="272" stroke="#64748b" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="669" y1="230" x2="700" y2="272" stroke="#64748b" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="1084" y1="230" x2="1180" y2="272" stroke="#64748b" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="1522" y1="230" x2="1440" y2="272" stroke="#64748b" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr)"/>
+<line x1="320" y1="408" x2="260" y2="476" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG)"/>
+<line x1="1200" y1="408" x2="694" y2="476" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG)"/>
+<line x1="1400" y1="408" x2="1084" y2="476" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG)"/>
+<line x1="1500" y1="408" x2="1480" y2="476" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arrG)"/>
+<path d="M 234 598 L 234 676" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrA)"/>
+<text x="80" y="632" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="12" font-weight="400" fill="#a88b3d" text-anchor="start" opacity="1">索引命中线索 → Cue</text>
+<path d="M 694 808 L 694 600" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrG)"/>
+<text x="708" y="636" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="12" font-weight="400" fill="#58c99f" text-anchor="start" opacity="1">强化回写：hits / level / rawWeight → 碎片</text>
+<path d="M 1500 600 L 1500 674" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrG)"/>
+<text x="1514" y="644" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="12" font-weight="400" fill="#58c99f" text-anchor="start" opacity="1">长期记忆摘要 → system</text>
+<text x="1292" y="632" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="12" font-weight="400" fill="#8a7a45" text-anchor="start" opacity="1">低 p_i 记忆先降级/软化</text>
+<text x="60" y="1212" font-family="PingFang SC, Hiragino Sans GB, Helvetica Neue, Arial, sans-serif" font-size="13" font-weight="400" fill="#64748b" text-anchor="start" opacity="1">关键设计：原始记录全量保留 · 只在模型视图压缩 · 压缩淘汰按归一化权重 · 命中与强调持久化加深权重 · 激活记忆补偿舍远取近</text>
+</svg>

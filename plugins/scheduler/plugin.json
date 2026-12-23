@@ -1,0 +1,12 @@
+{
+  "id": "scheduler",
+  "name": "定时任务",
+  "version": "1.0.0",
+  "description": "统一调度定时任务：定时生成主 Agent 任务 / 定时薅免费模型羊毛；支持手动触发与面板查看执行结果",
+  "main": "main.js",
+  "enabledByDefault": true,
+  "panel": {
+    "component": "scheduler",
+    "title": "定时任务"
+  }
+}

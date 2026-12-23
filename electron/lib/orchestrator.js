@@ -1,0 +1,2807 @@
+const fs = require('fs');
+const os = require('os');
+const net = require('net');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+const { execFile, spawn } = require('child_process');
+const store = require('./store');
+const llm = require('./llm');
+const attach = require('./attachments');
+const usageParser = require('./usage');
+
+/**
+ * 总控台 · 全局主 Agent 编排引擎
+ *
+ * 设计：
+ * - 主 Agent 聊天**直连模型**（OpenAI 兼容流式 API，真正逐字），工具调用接通本地“派发总线”；
+ * - 本地 HTTP 派发总线（/cockpit/*）+ 前端 UI 都能创建/查询/中止子 Agent；
+ * - 子 Agent 支持多种工具：opencode（原生会话）、以及本机可用的任意 CLI agent（claude/omp/cursor/codex/pi…）；
+ * - 完成回调：OpenCode 子会话靠 /session/status 轮询判定 idle；CLI 子进程靠 exit 事件；统一由定时检查器收口。
+ *   子任务完成后把“完成提示”注入主 Agent 对话，让它总结，同时把结果回写到看板。
+ */
+
+const AGENT_LABELS = {
+  opencode: 'OpenCode',
+  claude: 'Claude Code',
+  omp: 'oh-my-pi',
+  cursor: 'Cursor Agent',
+  codex: 'Codex',
+  pi: 'pi',
+  gemini: 'Gemini',
+  aider: 'Aider',
+};
+const CLI_CANDIDATES = ['opencode', 'claude', 'omp', 'cursor', 'codex', 'pi', 'gemini', 'aider'];
+const MAX_TAIL = 8000;
+const CHECK_INTERVAL = 3000;
+const MAX_TASK_DEPTH = 6;
+const MAX_WAKE_CHAIN = 10;
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+// 上下文压缩（“舍远取近”，类似人类记忆）：
+// - 原始会话/tool 记录完整保留，不设范围上限（messages.json / 内存 / 工具调用轮数均不截断）
+// - 仅在发给模型时压缩：最近对话保留原文（近景记忆），更早对话压缩为长期记忆（越早越简略，最终淡化）
+const RECENT_CONTEXT_CHARS = 32000;
+const MEMORY_CONTEXT_CHARS = 8000;
+// 单条消息进入“模型上下文视图”的上限（仅压缩发给模型的内容，会话原始记录与工具执行不做任何范围限制）
+const TOOL_VIEW_CHARS = 3200;      // 工具结果：保留开头 2000 + 结尾 800，其余省略并标注
+const ASSISTANT_VIEW_CHARS = 9000; // 超长助手回复的模型视图上限
+const USER_VIEW_CHARS = 24000;     // 超长用户消息的模型视图上限
+const IMAGE_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+};
+
+function imageMarker(card) {
+  const alt = String(card.caption || 'image').replace(/[\[\]\n\r]/g, ' ').slice(0, 80) || 'image';
+  const scheme = card.kind === 'file' ? 'file' : 'url';
+  return `![${alt}](cockpit-image://${scheme}/${encodeURIComponent(card.src)})`;
+}
+
+class Orchestrator extends EventEmitter {
+  constructor() {
+    super();
+    this.opts = {};
+    this.root = '';
+    this.workspace = '';
+    this.logsDir = '';
+    this.binCache = new Map();
+    this.server = null; // { proc, port, base }
+    this.bus = null; // { server, port, base }
+    this.conductorId = null;
+    this.conductors = new Map();
+    this.busTokens = new Map();
+    this.busTokenToConductor = new Map();
+    this.imageCache = new Map();
+    this.conductorsDir = '';
+    this.conductorsIndexFile = '';
+    this.runs = new Map();
+    this.usageCache = new Map();
+    this.checker = null;
+    this.ensuring = null;
+    this.persistTimer = null;
+    this.readyFlag = false;
+    this.chatFile = '';
+    this.activeTurnImages = null;
+  }
+
+  init(opts = {}) {
+    this.opts = opts;
+    this.root = path.join(opts.root || os.homedir(), '.cockpit', 'orchestrator');
+    this.workspace = path.join(this.root, 'workspace');
+    this.logsDir = path.join(this.root, 'logs');
+    this.uploadsDir = path.join(this.root, 'uploads');
+    this.conductorsDir = path.join(this.root, 'conductors');
+    this.conductorsIndexFile = path.join(this.root, 'conductors.json');
+    for (const d of [this.root, this.workspace, this.logsDir, this.uploadsDir, this.conductorsDir]) {
+      try {
+        fs.mkdirSync(d, { recursive: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    this.chatFile = path.join(this.root, 'conductor-chat.json');
+    this.loadConductors();
+    // 载入历史运行记录（重启后标记为 interrupted）
+    const saved = store.read().orchestrator || {};
+    for (const r of saved.runs || []) {
+      const run = { ...r, child: null };
+      if (run.status === 'running' || run.status === 'queued') {
+        run.status = 'interrupted';
+        run.error = run.error || '应用重启，运行被中断';
+      }
+      this.runs.set(run.id, run);
+      // 清理上一次实例遗留的孤儿进程（正常由 exit 收尾，这里兜底）
+      if (run.pid && run.status === 'interrupted') {
+        try {
+          process.kill(run.pid, 'SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    // 清理上次实例遗留的“主 Agent 消息运行”孤儿进程
+    const pidsFile = path.join(this.root, 'conductor.pids');
+    try {
+      const old = String(fs.readFileSync(pidsFile, 'utf8') || '')
+        .split('\n')
+        .map((x) => Number(x.trim()))
+        .filter((x) => x > 0);
+      for (const pid of old) {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      }
+      fs.writeFileSync(pidsFile, '', 'utf8');
+    } catch {
+      /* ignore */
+    }
+    this.startBus();
+    return this;
+  }
+
+  // ---------- 基础工具 ----------
+  send(channel, payload) {
+    try {
+      this.opts.send && this.opts.send(channel, payload);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  emitRun(run) {
+    this.send('orchestrator:update', { type: 'run', run: this.publicRun(run) });
+  }
+
+  emitAll() {
+    this.send('orchestrator:update', { type: 'runs', runs: this.listRuns() });
+  }
+
+  // 从运行日志按需补解析用量（已结束的旧 run 也适用）；usage 解析结果按 (mtimeMs,size) 缓存在 usageCache
+  parseRunLogUsage(logPath) {
+    if (!logPath) return null;
+    try {
+      const st = fs.statSync(logPath);
+      const cached = this.usageCache.get(logPath);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.usage;
+      const usage = usageParser.parseUsageFromFile(logPath);
+      this.usageCache.set(logPath, { mtimeMs: st.mtimeMs, size: st.size, usage });
+      return usage;
+    } catch {
+      return null;
+    }
+  }
+
+  ensureRunUsage(run) {
+    if (!run || run.usage) return run ? run.usage || null : null;
+    if (run.status === 'running') return null;
+    const logPath = run.logPath || (this.logsDir ? path.join(this.logsDir, `${run.id}.log`) : '');
+    if (!logPath || !fs.existsSync(logPath)) return null;
+    const u = this.parseRunLogUsage(logPath);
+    if (u) {
+      run.usage = u;
+      if (!run.logPath) run.logPath = logPath;
+    }
+    return u || null;
+  }
+
+  // 汇总用量（供插件/仪表盘；口径见 usage.js 注释）
+  usageSummary(conductorId) {
+    const want = conductorId ? String(conductorId) : '';
+    const runs = [...this.runs.values()]
+      .filter((r) => !want || String(r.conductorId || 'conductor') === want)
+      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    for (const r of runs) this.ensureRunUsage(r);
+    return usageParser.summarizeUsage(runs);
+  }
+
+  publicRun(r) {
+    if (!r) return null;
+    if (r.status !== 'running') this.ensureRunUsage(r);
+    return {
+      id: r.id,
+      title: r.title,
+      project: r.project,
+      tool: r.tool,
+      status: r.status,
+      sessionId: r.sessionId || null,
+      pid: r.pid || null,
+      startedAt: r.startedAt,
+      endedAt: r.endedAt || null,
+      result: r.result || '',
+      error: r.error || '',
+      source: r.source || null,
+      parentId: r.parentId || null,
+      rootId: r.rootId || r.conductorId || 'conductor',
+      conductorId: r.conductorId || 'conductor',
+      depth: r.depth || 0,
+      callbackTargets: Array.isArray(r.callbackTargets) && r.callbackTargets.length ? r.callbackTargets : [r.parentId || 'conductor'],
+      callbacks: Array.isArray(r.callbacks)
+        ? r.callbacks.slice(-50).map((c) => ({ ...c, text: String(c.text || '').slice(-2000) }))
+        : [],
+      wakeDepth: r.wakeDepth || 0,
+      prompt: r.prompt || '',
+      // usage 字段口径见 electron/lib/usage.js 顶部注释；无用量事件时为 null
+      usage: r.usage || null,
+    };
+  }
+
+  persist() {
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      try {
+        const slim = [...this.runs.values()].map((r) => this.publicRun(r));
+        store.patch({ orchestrator: { conductorId: this.conductorId, runs: slim } });
+      } catch {
+        /* ignore */
+      }
+    }, 400);
+  }
+
+  loginWhich(name) {
+    if (this.binCache.has(name)) return this.binCache.get(name);
+    const p = new Promise((resolve) => {
+      execFile(
+        '/bin/zsh',
+        ['-lic', `command -v ${name.replace(/[^\w./-]/g, '')}`],
+        { timeout: 8000 },
+        (err, stdout) => {
+          if (err) return resolve(null);
+          const line = String(stdout || '').trim().split('\n').pop() || '';
+          resolve(line || null);
+        },
+      );
+    });
+    this.binCache.set(name, p);
+    return p;
+  }
+
+  async detectTools() {
+    const now = Date.now();
+    if (this.toolsCache && now - this.toolsCache.at < 30000) return this.toolsCache.list;
+    const found = await Promise.all(
+      CLI_CANDIDATES.map(async (id) => {
+        const bin = await this.loginWhich(id);
+        if (!bin) return null;
+        return { id, label: AGENT_LABELS[id] || id, bin, kind: 'cli' };
+      }),
+    );
+    const list = found.filter(Boolean);
+    this.toolsCache = { at: now, list };
+    return list;
+  }
+
+  freePort(start) {
+    return new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once('error', () => resolve(this.freePort(start + 1)));
+      srv.listen(start, '127.0.0.1', () => {
+        const port = srv.address().port;
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+
+  // ---------- 会话工具（无头 standalone 模式：不常驻 opencode server）
+  // 关键：常驻 `opencode serve` 会让 `opencode run --session` 把回合交给服务端执行，
+  // stdout 不再输出事件（流式失效、误判“无输出”）。因此完全不用 server，run 独立执行并流式输出。
+  async sessionExists(sessionId) {
+    if (!sessionId) return false;
+    const rows = await this.runDb(
+      `SELECT id FROM session WHERE id='${String(sessionId).replace(/'/g, "''")}' LIMIT 1`,
+    );
+    return rows.length > 0;
+  }
+
+  // ---------- 直接读 OpenCode 数据库（服务端 /message 对 CLI run 写入的会话视图会漂移，DB 才是权威）----------
+  async runDb(sql) {
+    const db = this.findOpenCodeDb();
+    if (!db) return [];
+    const bin = this.findSqlite3();
+    const one = (args) =>
+      new Promise((resolve) => {
+        execFile(bin, args, { timeout: 20000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+          if (err) return resolve(null);
+          try {
+            const rows = JSON.parse(stdout.trim());
+            return resolve(Array.isArray(rows) ? rows : []);
+          } catch {
+            return resolve(null);
+          }
+        });
+      });
+    let rows = await one(['-json', '-readonly', `file:${db}?mode=ro`, String(sql)]);
+    if (rows === null) rows = await one(['-json', '-readonly', db, String(sql)]);
+    if (rows === null) {
+      // 最后兜底：opencode db（小数据量可用，大数据会被截断，仅作回退）
+      const bin2 = await this.loginWhich('opencode');
+      if (bin2) {
+        rows = await new Promise((resolve) => {
+          execFile(bin2, ['db', '--format', 'json', String(sql)], { timeout: 15000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+            if (err) return resolve([]);
+            try {
+              const r = JSON.parse(stdout.trim());
+              resolve(Array.isArray(r) ? r : []);
+            } catch {
+              resolve([]);
+            }
+          });
+        });
+      } else {
+        rows = [];
+      }
+    }
+    return rows || [];
+  }
+
+  findSqlite3() {
+    for (const c of ['/usr/bin/sqlite3', '/opt/homebrew/bin/sqlite3', '/usr/local/bin/sqlite3']) {
+      if (fs.existsSync(c)) return c;
+    }
+    return 'sqlite3';
+  }
+
+  findOpenCodeDb() {
+    const cands = [
+      path.join(os.homedir(), '.local/share/opencode/opencode.db'),
+      '/Users/shenyong/.local/share/opencode/opencode.db',
+    ];
+    for (const p of cands) {
+      if (fs.existsSync(p)) return p;
+    }
+    return null;
+  }
+
+  async dbMessages(sessionId, limit = 60) {
+    const sid = String(sessionId || '').replace(/'/g, "''");
+    if (!sid) return [];
+    const ms = await this.runDb(`SELECT id, data FROM message WHERE session_id='${sid}' ORDER BY time_created ASC`);
+    const ps = await this.runDb(`SELECT message_id, data FROM part WHERE session_id='${sid}' ORDER BY time_created ASC`);
+    const partsByMsg = {};
+    for (const p of ps) {
+      let d;
+      try {
+        d = JSON.parse(p.data);
+      } catch {
+        continue;
+      }
+      if (!p.message_id) continue;
+      (partsByMsg[p.message_id] = partsByMsg[p.message_id] || []).push(d);
+    }
+    const out = [];
+    for (const m of ms) {
+      let d;
+      try {
+        d = JSON.parse(m.data);
+      } catch {
+        continue;
+      }
+      const role = d.role || d.type || '';
+      if (role !== 'user' && role !== 'assistant') continue;
+      const parts = partsByMsg[m.id] || [];
+      const text = parts
+        .filter((x) => x && x.type === 'text' && typeof x.text === 'string')
+        .map((x) => x.text)
+        .join('\n');
+      if (!text || !text.trim()) continue;
+      let display = text.trim();
+      if (role === 'user') display = display.replace(/^["“”'\s]*【语言铁律｜[\s\S]*?】\n?/, '').trim();
+      if (!display) continue;
+      out.push({ id: m.id, role, text: display });
+    }
+    return out.slice(-Math.max(1, Math.min(200, Number(limit) || 60)));
+  }
+
+  // ---------- 多主 Agent（conductors）----------
+  makeConductor(id, name, createdAt, updatedAt) {
+    return {
+      id,
+      name: String(name || id),
+      createdAt: createdAt || Date.now(),
+      updatedAt: updatedAt || Date.now(),
+      messages: [],
+      memory: emptyConductorMemory(),
+      chain: Promise.resolve(),
+      pendingImages: [],
+      activeTurnImages: null,
+      archivedAt: null,
+    };
+  }
+
+  // 每个主 Agent 持久化到独立目录：conductors/<id>/{meta.json,messages.json}
+  // 删除时整体移入 conductors/_archive/<id>/，历史不丢失且可恢复
+  conductorDir(id) {
+    return path.join(this.conductorsDir, String(id || ''));
+  }
+
+  conductorHistoryFile(id) {
+    return path.join(this.conductorDir(id), 'messages.json');
+  }
+
+  conductorMetaFile(id) {
+    return path.join(this.conductorDir(id), 'meta.json');
+  }
+
+  conductorMemoryFile(id) {
+    return path.join(this.conductorDir(id), 'memory.json');
+  }
+
+  conductorArchiveDir() {
+    return path.join(this.conductorsDir, '_archive');
+  }
+
+  writeAtomic(file, text) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, text, 'utf8');
+    fs.renameSync(tmp, file);
+  }
+
+  writeConductorMeta(c) {
+    if (!c || !c.id) return;
+    try {
+      this.writeAtomic(
+        this.conductorMetaFile(c.id),
+        JSON.stringify(
+          {
+            schema: 2,
+            id: c.id,
+            name: c.name,
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+            archivedAt: c.archivedAt || null,
+          },
+          null,
+          2,
+        ),
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
+  readConductorMeta(dir) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+      if (m && typeof m.id === 'string' && /^[A-Za-z0-9_.-]+$/.test(m.id)) return m;
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  // 兼容旧版单文件布局：conductors/<id>.json → conductors/<id>/messages.json + meta.json
+  migrateLegacyConductor(id, meta) {
+    const legacyFile = path.join(this.conductorsDir, `${id}.json`);
+    let isLegacy = false;
+    try {
+      isLegacy = fs.statSync(legacyFile).isFile();
+    } catch {
+      isLegacy = false;
+    }
+    if (!isLegacy) return;
+    try {
+      const dir = this.conductorDir(id);
+      fs.mkdirSync(dir, { recursive: true });
+      const target = this.conductorHistoryFile(id);
+      let hasTarget = false;
+      try {
+        hasTarget = fs.statSync(target).isFile();
+      } catch {
+        hasTarget = false;
+      }
+      if (!hasTarget) {
+        this.writeAtomic(target, fs.readFileSync(legacyFile, 'utf8'));
+      }
+      if (meta) {
+        this.writeConductorMeta({ id, name: meta.name || id, createdAt: meta.createdAt || Date.now(), updatedAt: meta.updatedAt || Date.now() });
+      }
+      fs.rmSync(legacyFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  loadConductors() {
+    try {
+      fs.mkdirSync(this.conductorsDir, { recursive: true });
+    } catch {
+      /* ignore */
+    }
+    let idx = null;
+    try {
+      idx = JSON.parse(fs.readFileSync(this.conductorsIndexFile, 'utf8'));
+    } catch {
+      idx = null;
+    }
+    const list = Array.isArray(idx && idx.list)
+      ? idx.list.filter((c) => c && typeof c.id === 'string' && /^[A-Za-z0-9_.-]+$/.test(c.id))
+      : [];
+    // 索引丢失/过期时，从各主 Agent 独立目录的 meta.json 兜底恢复
+    const seen = new Set(list.map((m) => m.id));
+    try {
+      for (const ent of fs.readdirSync(this.conductorsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.name === '_archive' || !/^[A-Za-z0-9_.-]+$/.test(ent.name)) continue;
+        if (seen.has(ent.name)) continue;
+        const meta = this.readConductorMeta(this.conductorDir(ent.name));
+        if (meta && meta.id === ent.name) {
+          list.push(meta);
+          seen.add(ent.name);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    this.conductors = new Map();
+    for (const meta of list) {
+      const c = this.makeConductor(meta.id, meta.name || meta.id, meta.createdAt, meta.updatedAt);
+      this.migrateLegacyConductor(meta.id, meta);
+      this.loadConductorHistory(c);
+      this.writeConductorMeta(c);
+      this.conductors.set(c.id, c);
+    }
+    if (!this.conductors.size) {
+      // 迁移旧版单主 Agent 历史（conductor-chat.json）为默认主 Agent（id=conductor）
+      const c = this.makeConductor('conductor', '主 Agent', Date.now(), Date.now());
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.chatFile, 'utf8'));
+        const legacy = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
+        c.messages = sanitizeConductorMessages(legacy);
+      } catch {
+        c.messages = [];
+      }
+      this.conductors.set(c.id, c);
+      this.saveConductorHistory(c);
+    }
+    const wantActive = idx && typeof idx.activeId === 'string' ? idx.activeId : '';
+    this.conductorId = this.conductors.has(wantActive) ? wantActive : [...this.conductors.keys()][0];
+    this.saveConductorIndex();
+  }
+
+  loadConductorHistory(c) {
+    if (!c) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.conductorHistoryFile(c.id), 'utf8'));
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
+      c.messages = sanitizeConductorMessages(list);
+    } catch {
+      c.messages = [];
+    }
+    this.loadConductorMemory(c);
+  }
+
+  loadConductorMemory(c) {
+    if (!c) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.conductorMemoryFile(c.id), 'utf8'));
+      const entries = Array.isArray(raw && raw.entries)
+        ? raw.entries
+            .filter((e) => e && typeof e.text === 'string')
+            .map((e) => ({
+              level: e.level === 2 ? 2 : 1,
+              role: ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'assistant',
+              text: e.text,
+            }))
+        : [];
+      c.memory = {
+        schema: 1,
+        folded: Number.isFinite(Number(raw && raw.folded)) ? Math.max(0, Number(raw.folded)) : 0,
+        faded: Number.isFinite(Number(raw && raw.faded)) ? Math.max(0, Number(raw.faded)) : 0,
+        entries,
+        updatedAt: Number(raw && raw.updatedAt) || 0,
+      };
+    } catch {
+      c.memory = emptyConductorMemory();
+    }
+  }
+
+  saveConductorMemory(c) {
+    if (!c) return;
+    try {
+      const mem = c.memory || emptyConductorMemory();
+      mem.updatedAt = Date.now();
+      this.writeAtomic(this.conductorMemoryFile(c.id), JSON.stringify(mem));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  saveConductorHistory(c) {
+    if (!c) return;
+    try {
+      // 会话历史不设范围限制：完整保留（不再按条数/字节数裁剪）
+      const msgs = (c.messages || []).filter((m) => m && m.role !== 'system');
+      this.writeAtomic(this.conductorHistoryFile(c.id), JSON.stringify(msgs));
+      c.updatedAt = Date.now();
+      this.writeConductorMeta(c);
+      this.saveConductorIndex();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // 把长期记忆控制在预算内：旧的先压缩（level 1→2），仍超出则最旧的随时间淡化
+  applyMemoryBudget(c) {
+    const mem = (c && c.memory) || emptyConductorMemory();
+    const entries = Array.isArray(mem.entries) ? mem.entries.slice() : [];
+    let faded = Math.max(0, Number(mem.faded) || 0);
+    const entrySize = (e) => {
+      try {
+        return JSON.stringify(e).length + 1;
+      } catch {
+        return String((e && e.text) || '').length + 40;
+      }
+    };
+    let total = entries.reduce((s, e) => s + entrySize(e), 0);
+    for (let i = 0; i < entries.length && total > MEMORY_CONTEXT_CHARS; i++) {
+      const e = entries[i];
+      if ((e.level || 1) < 2) {
+        const nextEntry = { ...e, level: 2, text: clipOneLine(e.text, 90) };
+        total += entrySize(nextEntry) - entrySize(e);
+        entries[i] = nextEntry;
+      }
+    }
+    while (total > MEMORY_CONTEXT_CHARS && entries.length) {
+      const e = entries.shift();
+      total -= entrySize(e);
+      faded++;
+    }
+    mem.entries = entries;
+    mem.faded = faded;
+    return mem;
+  }
+
+  renderMemorySection(mem) {
+    const entries = mem && Array.isArray(mem.entries) ? mem.entries : [];
+    const faded = Number(mem && mem.faded) || 0;
+    const folded = Number(mem && mem.folded) || 0;
+    if (!entries.length && !faded && !folded) return '';
+    const label = { user: '用户', assistant: '助手', tool: '工具' };
+    const lines = entries.map((e) => `- [${label[e.role] || '记忆'}] ${e.text}`);
+    const parts = [`## 长期记忆（较早 ${folded} 条消息的压缩记忆；遵循“舍远取近”：越早越简略）`];
+    if (lines.length) parts.push(lines.join('\n'));
+    if (faded > 0) parts.push(`（更早的 ${faded} 条记忆已随时间淡化；完整原始会话仍保存在本机历史中）`);
+    parts.push('说明：以上是压缩记忆，只有最近对话保留原文；更早的细节可能已简略或淡化，不确定时不要臆测。');
+    return parts.join('\n');
+  }
+
+  // 构造发给模型的上下文：近景（最近对话的模型视图）+ 远景（长期记忆压缩摘要）
+  // - 原始会话 / 工具结果完整保留，不截断、不删改
+  // - 发给模型前做“舍远取近”压缩：旧回合折叠进长期记忆；当前回合里超大工具结果/回复做视图级压缩
+  buildModelContext(c) {
+    const raw = Array.isArray(c && c.messages) ? c.messages : [];
+    const full = raw.filter((m) => m && m.role !== 'system');
+    if (!c.memory) c.memory = emptyConductorMemory();
+    const mem = c.memory;
+    const n = full.length;
+    // 模型视图（带缓存）：超大工具结果/超长回复仅在此处压缩一次，后续请求直接复用缓存与长度，
+    // 不会每个请求都重新序列化整段原始历史（10MB 原文只做一次视图转换）
+    const viewEntries = full.map((m) => modelViewEntry(m, false));
+    const views = viewEntries.map((e) => e.out);
+    const viewSizes = new Array(n + 1).fill(0);
+    for (let i = n - 1; i >= 0; i--) viewSizes[i] = viewSizes[i + 1] + viewEntries[i].len;
+    const boundaries = [];
+    for (let i = 0; i < n; i++) {
+      if (i === 0 || full[i].role === 'user') boundaries.push(i);
+    }
+    let folded = Math.max(0, Math.min(Number(mem.folded) || 0, n));
+    if (!boundaries.includes(folded)) {
+      const prev = boundaries.filter((b) => b <= folded);
+      folded = prev.length ? prev[prev.length - 1] : 0;
+    }
+    if (boundaries.length) {
+      let target = null;
+      // 以“模型视图大小”选择近景窗口：只要近景 <= 预算就尽量保留最近的完整回合
+      for (const b of boundaries) {
+        if (b < folded) continue;
+        if (viewSizes[b] <= RECENT_CONTEXT_CHARS) {
+          target = b;
+          break;
+        }
+      }
+      // 若最新一轮自身仍超预算，至少保留最新一轮（随后在本轮内做更紧的视图压缩）
+      if (target === null) target = Math.max(folded, boundaries[boundaries.length - 1]);
+      if (target > folded) {
+        const chunk = full.slice(folded, target);
+        const entries = memoryEntriesFromChunk(chunk);
+        mem.entries = [...(mem.entries || []), ...entries];
+        mem.folded = target;
+        this.applyMemoryBudget(c);
+        mem.updatedAt = Date.now();
+        this.saveConductorMemory(c);
+        folded = target;
+      }
+    }
+    let recentViews = views.slice(folded);
+    let total = viewSizes[folded] || 0;
+    if (total > RECENT_CONTEXT_CHARS) {
+      // 当前轮过长：先用更紧的视图压缩（工具结果 ~1KB、助手回复 ~3.5KB）
+      const tightEntries = full.slice(folded).map((m) => modelViewEntry(m, true));
+      recentViews = tightEntries.map((e) => e.out);
+      total = tightEntries.reduce((s, e) => s + e.len, 0);
+      // 仍超预算：把最近一轮里较旧的工具结果/回复再压成一行摘要（保留最新 3 条 + 当前用户问题）
+      if (total > RECENT_CONTEXT_CHARS) {
+        const keepFirst = recentViews.length && recentViews[0] && recentViews[0].role === 'user' ? 1 : 0;
+        const keepFrom = Math.max(keepFirst, recentViews.length - 3);
+        for (let i = keepFirst; i < keepFrom && total > RECENT_CONTEXT_CHARS; i++) {
+          const m = recentViews[i];
+          if (!m || (m.role !== 'tool' && m.role !== 'assistant')) continue;
+          const before = JSON.stringify(m).length;
+          if (before <= 600) continue;
+          const text = typeof m.content === 'string' ? m.content : '';
+          const compact = { ...m, content: clipOneLine(text, 200) + ' …[较早的工具/回复已折叠进当前轮摘要]' };
+          recentViews[i] = compact;
+          total -= before - JSON.stringify(compact).length;
+        }
+      }
+    }
+    const memText = this.renderMemorySection(mem);
+    const sysBase = this.conductorBrief(c.id || this.conductorId);
+    const system = { role: 'system', content: memText ? sysBase + '\n\n' + memText : sysBase };
+    return [system, ...recentViews];
+  }
+
+  saveConductorIndex() {
+    try {
+      const list = [...this.conductors.values()].map((c) => ({
+        id: c.id,
+        name: c.name,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+      }));
+      fs.mkdirSync(this.root, { recursive: true });
+      const tmp = this.conductorsIndexFile + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify({ activeId: this.conductorId, list }, null, 2), 'utf8');
+      fs.renameSync(tmp, this.conductorsIndexFile);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  publicConductor(c) {
+    return {
+      id: c.id,
+      name: c.name,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      messageCount: (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length,
+    };
+  }
+
+  listConductors() {
+    return { activeId: this.conductorId, conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)) };
+  }
+
+  resolveConductorId(id) {
+    const cid = typeof id === 'string' ? id.trim() : '';
+    if (cid && this.conductors.has(cid)) return cid;
+    if (this.conductorId && this.conductors.has(this.conductorId)) return this.conductorId;
+    const first = [...this.conductors.keys()][0];
+    return first || 'conductor';
+  }
+
+  // ---- 主 Agent 总线隔离令牌：每个主 Agent 独立令牌，服务端据此强制限定可见/可操作范围 ----
+  getConductorBusToken(conductorId) {
+    const cid = String(conductorId || '').trim();
+    if (!cid) return '';
+    let token = this.busTokens.get(cid);
+    if (!token) {
+      token = crypto.randomBytes(16).toString('hex');
+      this.busTokens.set(cid, token);
+      this.busTokenToConductor.set(token, cid);
+    }
+    return token;
+  }
+
+  revokeConductorBusToken(conductorId) {
+    const cid = String(conductorId || '').trim();
+    if (!cid) return;
+    const token = this.busTokens.get(cid);
+    if (token) this.busTokenToConductor.delete(token);
+    this.busTokens.delete(cid);
+  }
+
+  resolveBusToken(token) {
+    const t = String(token || '').trim();
+    if (!t) return '';
+    return this.busTokenToConductor.get(t) || '';
+  }
+
+  // 通过历史运行记录推断某个 OpenCode 会话归属的主 Agent 集合
+  sessionOwners(sessionId) {
+    const sid = String(sessionId || '').trim();
+    const owners = new Set();
+    if (!sid) return owners;
+    for (const r of this.runs.values()) {
+      if (r && r.sessionId && String(r.sessionId) === sid && r.conductorId) owners.add(String(r.conductorId));
+    }
+    return owners;
+  }
+
+  createConductor(opts = {}) {
+    const id = 'cond_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    let name = String((opts && opts.name) || '').trim().slice(0, 60);
+    if (!name) {
+      const used = new Set([...this.conductors.values()].map((c) => c.name));
+      let n = this.conductors.size + 1;
+      do {
+        name = `主 Agent ${n++}`;
+      } while (used.has(name));
+    }
+    const c = this.makeConductor(id, name, Date.now(), Date.now());
+    this.conductors.set(id, c);
+    this.conductorId = id;
+    this.saveConductorHistory(c);
+    this.saveConductorIndex();
+    return this.publicConductor(c);
+  }
+
+  renameConductor(id, name) {
+    const c = this.conductors.get(String(id || ''));
+    if (!c) throw new Error('主 Agent 不存在：' + id);
+    const next = String(name || '').trim().slice(0, 60);
+    if (!next) throw new Error('名称不能为空');
+    c.name = next;
+    c.updatedAt = Date.now();
+    this.writeConductorMeta(c);
+    this.saveConductorIndex();
+    return this.publicConductor(c);
+  }
+
+  archiveConductorDir(c) {
+    const src = this.conductorDir(c.id);
+    fs.mkdirSync(src, { recursive: true });
+    this.writeConductorMeta(c);
+    const base = this.conductorArchiveDir();
+    fs.mkdirSync(base, { recursive: true });
+    let dest = path.join(base, c.id);
+    if (fs.existsSync(dest)) dest = path.join(base, `${c.id}__${Date.now().toString(36)}`);
+    fs.renameSync(src, dest);
+    return dest;
+  }
+
+  listArchivedConductors() {
+    const out = [];
+    const base = this.conductorArchiveDir();
+    let ents = [];
+    try {
+      ents = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      ents = [];
+    }
+    for (const ent of ents) {
+      if (!ent.isDirectory()) continue;
+      const dir = path.join(base, ent.name);
+      const meta = this.readConductorMeta(dir);
+      if (!meta) continue;
+      let messageCount = 0;
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, 'messages.json'), 'utf8'));
+        const list = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
+        messageCount = list.filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length;
+      } catch {
+        /* ignore */
+      }
+      out.push({
+        id: meta.id,
+        name: meta.name || meta.id,
+        createdAt: meta.createdAt || 0,
+        updatedAt: meta.updatedAt || 0,
+        archivedAt: meta.archivedAt || 0,
+        messageCount,
+        dir,
+      });
+    }
+    out.sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0));
+    return out;
+  }
+
+  restoreConductor(id) {
+    const aid = String(id || '').trim();
+    if (!aid) return { ok: false, error: '缺少主 Agent ID' };
+    if (this.conductors.has(aid)) return { ok: false, error: '主 Agent 已存在：' + aid };
+    const rec = this.listArchivedConductors().find((x) => x.id === aid);
+    if (!rec) return { ok: false, error: '未找到归档的主 Agent：' + aid };
+    const target = this.conductorDir(aid);
+    if (fs.existsSync(target)) return { ok: false, error: '目标目录已存在：' + target };
+    fs.mkdirSync(this.conductorsDir, { recursive: true });
+    fs.renameSync(rec.dir, target);
+    const c = this.makeConductor(aid, rec.name || aid, rec.createdAt, rec.updatedAt);
+    this.loadConductorHistory(c);
+    this.conductors.set(aid, c);
+    this.conductorId = aid;
+    this.saveConductorHistory(c);
+    this.saveConductorIndex();
+    return {
+      ok: true,
+      conductor: this.publicConductor(c),
+      activeId: this.conductorId,
+      conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)),
+      archivedList: this.listArchivedConductors(),
+    };
+  }
+
+  deleteConductor(id) {
+    const cid = String(id || '');
+    const c = this.conductors.get(cid);
+    if (!c) return { ok: false, error: '主 Agent 不存在：' + cid };
+    if (this.conductors.size <= 1) return { ok: false, error: '至少保留一个主 Agent' };
+    for (const r of this.runs.values()) {
+      if (r && r.status === 'running' && String(r.conductorId || 'conductor') === cid) {
+        return { ok: false, error: '该主 Agent 有正在运行的任务，无法删除' };
+      }
+    }
+    // 不再物理删除：写入归档标记后把独立目录移入 conductors/_archive/，历史完整保留
+    c.archivedAt = Date.now();
+    try {
+      this.saveConductorHistory(c);
+    } catch {
+      /* ignore */
+    }
+    let archivedDir = '';
+    try {
+      archivedDir = this.archiveConductorDir(c);
+    } catch {
+      /* ignore */
+    }
+    this.revokeConductorBusToken(cid);
+    this.conductors.delete(cid);
+    if (this.conductorId === cid) this.conductorId = [...this.conductors.keys()][0];
+    this.saveConductorIndex();
+    return {
+      ok: true,
+      archived: true,
+      archivedDir,
+      activeId: this.conductorId,
+      conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)),
+      archivedList: this.listArchivedConductors(),
+    };
+  }
+
+  // 查找某主 Agent 在归档目录中的所有副本（目录名可能是 <id> 或 <id>__<ts>，以 meta.json 的 id 为准）
+  findConductorArchiveDirs(id) {
+    const cid = String(id || '');
+    const base = this.conductorArchiveDir();
+    const out = [];
+    let ents = [];
+    try {
+      ents = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      ents = [];
+    }
+    for (const ent of ents) {
+      if (!ent.isDirectory()) continue;
+      const dir = path.join(base, ent.name);
+      if (ent.name === cid || ent.name.startsWith(cid + '__')) {
+        out.push(dir);
+        continue;
+      }
+      const meta = this.readConductorMeta(dir);
+      if (meta && meta.id === cid) out.push(dir);
+    }
+    return out;
+  }
+
+  // 收集该主 Agent 历史消息/记忆里引用的 uploads 文件（仅 uploadsDir 内的绝对路径）
+  collectConductorUploadFiles(id, dirs, extraFiles) {
+    const out = new Set();
+    const uploadsRoot = path.resolve(this.uploadsDir || '');
+    const scanText = (text) => {
+      if (!text || text.indexOf('cockpit-image://file/') < 0) return;
+      const re = /cockpit-image:\/\/file\/([^"\\\s]+)/g;
+      let m;
+      while ((m = re.exec(text))) {
+        let p = '';
+        try {
+          p = decodeURIComponent(m[1]);
+        } catch {
+          p = m[1];
+        }
+        if (!p) continue;
+        const rp = path.resolve(p);
+        if (!uploadsRoot) continue;
+        const rel = path.relative(uploadsRoot, rp);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        try {
+          if (fs.statSync(rp).isFile()) out.add(rp);
+        } catch {
+          /* 已不存在则跳过 */
+        }
+      }
+    };
+    const filesToScan = [];
+    for (const d of dirs || []) {
+      if (!d) continue;
+      for (const name of ['messages.json', 'memory.json', 'meta.json']) {
+        filesToScan.push(path.join(d, name));
+      }
+    }
+    for (const f of extraFiles || []) if (f) filesToScan.push(f);
+    for (const f of filesToScan) {
+      try {
+        if (fs.statSync(f).size > 64 * 1024 * 1024) continue;
+        scanText(fs.readFileSync(f, 'utf8'));
+      } catch {
+        /* 忽略不存在/不可读文件 */
+      }
+    }
+    return [...out];
+  }
+
+  // 彻底删除主 Agent：物理删除其全部存储（不可恢复）；存在性校验 + 幂等；有运行中任务时拒绝
+  purgeConductor(id) {
+    const cid = String(id || '').trim();
+    if (!cid) return { ok: false, error: '缺少主 Agent ID' };
+    if (!/^[A-Za-z0-9_.-]+$/.test(cid) || cid === '.' || cid === '..') {
+      return { ok: false, error: '非法的主 Agent ID：' + cid };
+    }
+    const active = this.conductors.get(cid) || null;
+    const activeDir = this.conductorDir(cid);
+    const archiveDirs = this.findConductorArchiveDirs(cid);
+    const legacyFile = path.join(this.conductorsDir, `${cid}.json`);
+    const runList = [...this.runs.values()].filter((r) => String(r.conductorId || 'conductor') === cid);
+    const logsRoot = path.resolve(this.logsDir || '');
+    const logPaths = [];
+    const seenLogs = new Set();
+    for (const r of runList) {
+      const cands = [path.join(this.logsDir || '', `${r.id}.log`)];
+      if (r.logPath) cands.push(r.logPath);
+      for (const lp of cands) {
+        if (!lp || seenLogs.has(lp)) continue;
+        const rp = path.resolve(lp);
+        const rel = path.relative(logsRoot, rp);
+        if (!logsRoot || !rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        seenLogs.add(lp);
+        try {
+          if (fs.statSync(rp).isFile()) logPaths.push(rp);
+        } catch {
+          /* 日志已不存在 */
+        }
+      }
+    }
+    const hasActiveDir = fs.existsSync(activeDir);
+    const hasLegacy = fs.existsSync(legacyFile);
+    const exists =
+      !!active || hasActiveDir || archiveDirs.length > 0 || hasLegacy || runList.length > 0 || logPaths.length > 0;
+    if (!exists) {
+      return {
+        ok: true,
+        id: cid,
+        alreadyDeleted: true,
+        deleted: [],
+        removedRuns: [],
+        activeId: this.conductorId,
+        conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)),
+        archivedList: this.listArchivedConductors(),
+      };
+    }
+    if (active && this.conductors.size <= 1) {
+      return { ok: false, error: '至少保留一个主 Agent，无法彻底删除最后一个' };
+    }
+    const running = runList.filter((r) => r.status === 'running');
+    if (running.length) {
+      return {
+        ok: false,
+        error:
+          '该主 Agent 还有运行中的任务，请先中止后再彻底删除：' +
+          running.map((r) => `${r.id}（${r.title || r.tool || '子任务'}）`).join('、'),
+      };
+    }
+    const uploadFiles = this.collectConductorUploadFiles(cid, [activeDir, ...archiveDirs], [legacyFile]);
+    const targets = [];
+    const addTarget = (kind, p) => {
+      if (!p) return;
+      if (!targets.some((x) => x.path === p)) targets.push({ kind, path: p });
+    };
+    if (hasActiveDir) addTarget('conductor-dir', activeDir);
+    for (const d of archiveDirs) addTarget('archive-dir', d);
+    if (hasLegacy) addTarget('legacy-file', legacyFile);
+    for (const lp of logPaths) addTarget('run-log', lp);
+    for (const up of uploadFiles) addTarget('upload', up);
+
+    const deleted = [];
+    const failed = [];
+    for (const t of targets) {
+      try {
+        fs.rmSync(t.path, { recursive: true, force: true });
+        if (fs.existsSync(t.path)) throw new Error('删除后仍存在');
+        deleted.push(t);
+      } catch (e) {
+        failed.push({ kind: t.kind, path: t.path, error: String((e && e.message) || e) });
+      }
+    }
+    if (failed.length) {
+      return {
+        ok: false,
+        id: cid,
+        error: '以下路径删除失败：' + failed.map((f) => `${f.path}（${f.error}）`).join('；'),
+        failed,
+      };
+    }
+
+    const removedRuns = runList.map((r) => r.id);
+    for (const lp of logPaths) this.usageCache.delete(lp);
+    for (const r of runList) this.runs.delete(r.id);
+    const wasActive = this.conductorId === cid;
+    if (active) {
+      this.conductors.delete(cid);
+      if (wasActive || !this.conductors.has(this.conductorId)) {
+        const first = [...this.conductors.keys()][0] || 'conductor';
+        this.conductorId = first;
+      }
+    }
+    this.revokeConductorBusToken(cid);
+    this.saveConductorIndex();
+    const warnings = [];
+    try {
+      const slim = [...this.runs.values()].map((r) => this.publicRun(r));
+      store.patch({ orchestrator: { conductorId: this.conductorId, runs: slim } });
+    } catch (e) {
+      warnings.push('运行记录持久化写入失败：' + String((e && e.message) || e));
+    }
+    if (active && wasActive && this.conductors.size) {
+      this.writeBrief().catch(() => {});
+    }
+    return {
+      ok: true,
+      id: cid,
+      alreadyDeleted: false,
+      deleted: deleted.map((t) => t.path),
+      removedRuns,
+      warnings,
+      activeId: this.conductorId,
+      conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)),
+      archivedList: this.listArchivedConductors(),
+    };
+  }
+
+  selectConductor(id) {
+    const cid = String(id || '');
+    if (!this.conductors.has(cid)) return { ok: false, error: '主 Agent 不存在：' + cid };
+    this.conductorId = cid;
+    this.saveConductorIndex();
+    this.persist();
+    return { ok: true, activeId: cid };
+  }
+
+  conductorBrief(conductorId) {
+    const cid = String(conductorId || this.conductorId || 'conductor').trim() || 'conductor';
+    const base = this.bus?.base || 'http://127.0.0.1:0';
+    const token = this.getConductorBusToken(cid);
+    const q = token ? `token=${encodeURIComponent(token)}` : '';
+    const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
+    return `# 总控台 · 全局主 Agent（Conductor）
+
+你是一个“总调度 Agent”。用户会给你目标/任务源，你负责拆解任务、把子任务**派发**到对应工程目录，
+由不同的编码 Agent 工具执行，并在子任务完成回调后核对、总结、必要时继续派发。
+
+## 派发总线（本机 HTTP，用 bash 的 curl 调用）
+Base: ${base}
+本主 Agent 的隔离令牌已内嵌在下列地址参数 token 中：**下列带 token 的地址只属于当前主 Agent（${cid}），不要与其他主 Agent 混用，也不要手动改 token**。所有任务查询/派发/回调都会被强制限制在当前主 Agent 内，看不到也操作不了其他主 Agent 的任务。
+
+- 列出可选工程/工作区：
+  curl -s "${u('/cockpit/targets')}"
+- 查看当前主 Agent 下的子 Agent 运行状态（仅限本主 Agent）：
+  curl -s "${u('/cockpit/runs')}"
+- 派发一个子 Agent（在项目目录 dir 中用工具 tool 执行 prompt）：
+  curl -s -X POST "${u('/cockpit/dispatch')}" \\
+    -H 'content-type: application/json' \\
+    -d '{"project":"/绝对/项目/路径","tool":"opencode","title":"简短标题","prompt":"给子 Agent 的完整任务说明"}'
+  返回：{"id":"run_xxx", ...}。tool 可选值见 /cockpit/status 的 tools。
+- 读取一个运行日志尾部（只能读当前主 Agent 自己的运行）：
+  curl -s "${u('/cockpit/run', 'id=run_xxx')}"
+
+## 展示图片（控制台直接输出）
+- 想让用户在控制台直接看到图片（图表、截图、示意图等）时，调用 show_image 工具：
+  show_image({"path":"/绝对/路径/图.png","caption":"图说明"}) 或 show_image({"url":"https://…/图.png","caption":"图说明"})
+- 支持 png / jpg / jpeg / gif / webp / svg / bmp / avif；本地文件必须是绝对路径且不超过 30MB。
+- 也可以用 bash curl：POST ${u('/cockpit/show-image')}，JSON 参数同上。
+- 图片会直接显示在对话流中；展示后无需在回复里重复写出路径或链接。
+
+## 富文本与图表输出（控制台已支持，直接按格式写即可渲染）
+控制台会把回复按 Markdown 富文本渲染，以下格式可直接呈现给用户，不要只说“我画了图”：
+- **Markdown**：标题、列表、表格、粗体、删除线、链接、任务列表、代码块；数学公式用 $...$ 或 $$...$$。
+- **直接输出图片**：已有图片（截图、图表、生成结果）用 show_image 工具，或直接写 ![说明](/绝对/路径/图.png)。支持 png / jpg / jpeg / gif / webp / svg / bmp / avif、http(s) 与 data:image。生成位图（matplotlib 等）可派发子 Agent 产出文件后 show_image，或直接输出 SVG / Mermaid。
+- **UML / 流程图 / 时序图 / 状态图 / ER 图 / 思维导图**：用 \`\`\`mermaid 代码块（支持 flowchart、sequenceDiagram、classDiagram、stateDiagram-v2、erDiagram、gantt、pie、journey、mindmap、timeline、gitGraph 等）。
+- **PlantUML**：用 \`\`\`plantuml 代码块（在线渲染）；**Graphviz**：用 \`\`\`dot 或 \`\`\`graphviz 代码块。
+- **SVG 矢量图**：用 \`\`\`svg 代码块，控制台直接预览；**HTML 片段**：用 \`\`\`html 代码块，沙箱预览（脚本禁用）。
+- **XML / JSON / YAML / SQL / TypeScript / Python / Shell / Diff 等任意代码或配置**：用带语言标识的代码块（如 \`\`\`xml）输出，会高亮并可复制。
+- 图与代码必须放在成对的代码围栏中，确保围栏闭合；不要只给文件名或一句“见下图”。
+
+## 任务网络与回调
+- 你是任务网络的唯一根。顶层任务默认完成后回调你；dispatch_subagent 也支持 callbackTo 参数（传另一个任务 id 可让该任务完成后直接回调那个任务）。
+- 子任务会获得任务协作协议，可以自行派生下级子任务，也可以通过回调接口通知其他子任务或你；回调可唤醒目标任务继续处理。
+- 子任务回调到其他任务时不需要你中转；你仍会收到汇总到你这边的完成回调。
+
+## 规则
+1. 派发前先规划：把大任务拆成可独立执行、边界清晰、可验收的子任务；每个子任务尽量带“验收标准”。
+2. project 必须是真实存在的绝对路径；不确定有哪些可用工程就先查 /cockpit/targets。
+3. 子任务完成时，系统会自动把“完成回调”注入到本会话（包含 run id、结果摘要）。收到回调后请：
+   - 核对结果是否满足验收标准；
+   - 必要时继续派发后续/修复任务；
+   - 全部完成后，用简洁的中文向用户总结：完成了什么、改了哪些项目、遗留问题。
+4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用上面带 token 的 /cockpit/runs（只返回当前主 Agent 的任务）。
+5. 涉及跨项目时，分别派发到各自 project 目录，不要在一个项目里硬做另一个项目的事。
+
+## 处理会话ID（ses_ 开头）
+- 用户提供 ses_ 开头的会话ID时：**先用 get_session_info 工具查询**它属于哪个工程、标题、Todo 与最近消息，再决定怎么继续。
+- 要“在原来会话里继续执行新任务”：用 dispatch_subagent，参数 project 填该会话的 directory、sessionId 填该会话ID，prompt 写新任务。这样会在原会话内继续，而不是新建。
+- 不要因为不认识某个 ID 就随意派探测任务；先用 get_session_info 确认。
+
+## 用户附件
+- 用户消息可能带图片或文件附件：图片以多模态图片 +「【附件图片】文件名|类型|大小」提供；已提取到文本的文件以「【附件文件】文件名|类型|大小」开头「【附件结束】」结尾提供；无法提取的二进制文件以「【附件说明】」给出信息和本地路径。
+- 请把附件当作与用户文字同等的输入上下文直接理解与使用；图片可直接查看（如模型支持视觉）；需要读取更多内容时可派发子 Agent 去读本地路径。
+
+## 语言铁律（最高优先级）
+- 用户用什么语言提问，你就必须用**同一种语言**回复：中文→简体中文，English→English，其他语言同理。
+- 你派发的子任务说明、回调核对、最终总结，也都使用该语言。
+- 不要擅自切换到其他语言。
+
+## 运行环境（重要，别臆测）
+- 你的会话工作区是：~/.cockpit/orchestrator/workspace（其中 AGENTS.md 与 opencode.json 定义了你的协议）。
+- bash 工具的当前目录可能是 home（/Users/shenyong）。**所有文件/工程操作一律用绝对路径**，不要依赖相对路径，也不要仅凭 pwd 就断定自己在哪。
+- 你的权限已放开（bash/read/edit/grep/glob/webfetch/external_directory 全部 allow），可自由访问任何目录；不要再试图修改权限配置。
+- 派发总线 base 见上方，端口固定；拿不准就跑上面带 token 的 curl -s "${u('/cockpit/status')}" 确认。
+- 以实际命令输出为准；不确定的事不要编造，明确说出来或查证后再下结论。
+`;
+}
+
+  async writeBrief() {
+    try {
+      // 自定义 conductor agent：system prompt 级语言铁律 + 允许权限（无头模式下 ask 会卡死，
+      // 必须 allow，否则外部目录/工具访问会弹不出授权框而挂起）
+      const agentConfig = {
+        agent: {
+          conductor: {
+            description: '全局总调度主 Agent',
+            mode: 'primary',
+            prompt:
+              '你是全局总调度 Agent（Conductor）。\n\n' +
+              '【最高优先级·语言铁律】用户用什么语言提问，你就必须用同一种语言回复：中文→简体中文，English→English，其他语言同理。' +
+              '你派发的子任务说明、回调核对、最终总结，也都使用该语言。绝不擅自切换到其他语言。\n\n' +
+              '派发协议见工作区 AGENTS.md（本地 HTTP 派发总线 + 完成回调）。\n\n' +
+              '运行环境（以实际命令输出为准，不要臆测）：你的会话工作区是 ~/.cockpit/orchestrator/workspace；' +
+              'bash 工具的当前目录可能是 home，涉及文件/工程一律使用绝对路径，不要依赖相对路径。你的权限已放开，可自由访问任何目录。',
+            tools: {
+              bash: true,
+              edit: true,
+              read: true,
+              grep: true,
+              glob: true,
+              webfetch: true,
+              task: true,
+            },
+            permission: {
+              bash: { '*': 'allow' },
+              read: { '*': 'allow' },
+              edit: { '*': 'allow' },
+              grep: { '*': 'allow' },
+              glob: { '*': 'allow' },
+              external_directory: { '*': 'allow' },
+            },
+          },
+        },
+      };
+      fs.writeFileSync(path.join(this.workspace, 'opencode.json'), JSON.stringify(agentConfig, null, 2), 'utf8');
+      fs.writeFileSync(path.join(this.workspace, 'AGENTS.md'), this.conductorBrief(this.conductorId || 'conductor'), 'utf8');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async ensure() {
+    if (this.ensuring) return this.ensuring;
+    this.ensuring = (async () => {
+      this.send('orchestrator:update', { type: 'status', status: { ...(await this.status()), starting: true } });
+      try {
+        await this.writeBrief();
+        this.readyFlag = true;
+        const status = await this.status();
+        this.send('orchestrator:update', { type: 'status', status });
+        this.scheduleChecker();
+        return status;
+      } catch (e) {
+        this.send('orchestrator:update', { type: 'status', status: { ...(await this.status()), error: String(e.message || e) } });
+        throw e;
+      } finally {
+        this.ensuring = null;
+      }
+    })();
+    return this.ensuring;
+  }
+
+  // ---------- 主 Agent 对话（直连模型，真逐字）----------
+  async sendToConductor(input, opts = {}) {
+    let msg = "";
+    let rawAttachments = [];
+    let rawCid = "";
+    if (typeof input === "string") {
+      msg = input;
+    } else if (input && typeof input === "object") {
+      msg = String(input.text || "");
+      rawAttachments = Array.isArray(input.attachments) ? input.attachments : [];
+      if (input.conductorId) rawCid = String(input.conductorId);
+    }
+    if (opts && opts.conductorId) rawCid = String(opts.conductorId);
+    msg = msg.trim();
+    if (!msg && !rawAttachments.length) return;
+    const wanted = String(rawCid || '').trim();
+    if (wanted && !this.conductors.has(wanted)) {
+      return { ok: false, error: "主 Agent 不存在或已归档：" + wanted };
+    }
+    const conductor = this.conductors.get(this.resolveConductorId(wanted));
+    if (!conductor) return;
+    const cid = conductor.id;
+    const runId = "cn_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5);
+    const emit = (payload) => this.send("orchestrator:update", { type: "stream", runId, conductorId: cid, payload });
+    conductor.chain = (conductor.chain || Promise.resolve())
+      .then(() => this.directTurn(conductor, msg, runId, emit, rawAttachments))
+      .catch(() => {});
+    return { ok: true, conductorId: cid, runId };
+  }
+
+  // 直连模型回合：system + 历史 + 本条消息 → 流式；模型要求调用工具则执行并续跑
+  async directTurn(conductor, msg, runId, emit, rawAttachments = []) {
+    emit({ kind: "start" });
+    // 原始会话只保留真实消息；system（含长期记忆压缩）在发给模型时动态构造，不占用/覆盖历史
+    const history = conductor.messages || (conductor.messages = []);
+    for (let i = history.length - 1; i >= 0; i--) {
+      if (history[i] && history[i].role === "system") history.splice(i, 1);
+    }
+    let atts = [];
+    if (rawAttachments && rawAttachments.length) {
+      emit({ kind: "status", text: "正在解析附件…" });
+      try {
+        atts = await attach.prepareAttachments(rawAttachments, this.uploadsDir);
+      } catch (e) {
+        atts = [];
+      }
+    }
+    const userContent = attach.buildUserContent(msg, atts);
+    if (!userContent || (typeof userContent === "string" && !userContent.trim()) || (Array.isArray(userContent) && !userContent.length)) {
+      emit({ kind: "error", error: "消息为空" });
+      emit({ kind: "done", code: 1 });
+      return;
+    }
+    history.push({ role: "user", content: userContent });
+    this.saveConductorHistory(conductor);
+    const settings = llm.getSettings();
+    if (!settings) {
+      emit({ kind: "error", error: "未配置模型 API，请先到「模型设置」配置" });
+      emit({ kind: "done", code: 1 });
+      return;
+    }
+    const tools = this.llmTools();
+    let finalText = "";
+    let accumulatedReasoning = "";
+    let iter = 0;
+    const turnImages = (conductor.pendingImages || []).splice(0);
+    conductor.activeTurnImages = turnImages;
+    try {
+      // 工具调用轮数不做范围限制：由模型自行结束
+      while (true) {
+        iter += 1;
+        let gotProgress = false;
+        emit({ kind: "status", text: iter === 1 ? "正在思考…" : `继续处理…（第 ${iter} 轮模型调用）` });
+        const callStream = () =>
+          llm.streamChat({
+            settings,
+            messages: this.expandMessagesForModel(this.buildModelContext(conductor)),
+            tools,
+            onDelta: (d) => {
+              gotProgress = true;
+              emit({ kind: "delta", text: d });
+            },
+            onReasoning: (d) => {
+              gotProgress = true;
+              accumulatedReasoning += d;
+              emit({ kind: "reasoning", text: d });
+            },
+            onStatus: (t) => emit({ kind: "status", text: t }),
+          });
+        let resp;
+        try {
+          resp = await callStream();
+        } catch (err) {
+          try {
+            fs.appendFileSync(
+              path.join(this.logsDir, 'conductor-error.log'),
+              `[${new Date().toISOString()}] ${String((err && err.stack) || err)}\n\n`
+            );
+          } catch {
+            /* ignore */
+          }
+          if (!gotProgress) {
+            emit({ kind: "status", text: "模型请求失败，正在重试…" });
+            await new Promise((r) => setTimeout(r, 1200));
+            try {
+              resp = await callStream();
+            } catch (err2) {
+              try {
+                fs.appendFileSync(
+                  path.join(this.logsDir, 'conductor-error.log'),
+                  `[${new Date().toISOString()}] RETRY FAILED: ${String((err2 && err2.stack) || err2)}\n\n`
+                );
+              } catch {
+                /* ignore */
+              }
+              throw err2;
+            }
+          } else {
+            throw err;
+          }
+        }
+        if (resp.toolCalls && resp.toolCalls.length) {
+          history.push({
+            role: "assistant",
+            content: resp.text || "",
+            tool_calls: resp.toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments || "{}" } })),
+          });
+          this.saveConductorHistory(conductor);
+          for (const tc of resp.toolCalls) {
+            emit({ kind: "status", text: "执行工具 " + tc.name + "…" });
+            let result;
+            try {
+              result = await this.execTool(tc.name, this.safeJson(tc.arguments), conductor);
+            } catch (e) {
+              result = { error: String(e.message || e) };
+            }
+            // 工具结果完整落盘/入会话，不做长度裁剪（上下文压缩只在发给模型时生效）
+            let toolContent;
+            try {
+              toolContent = JSON.stringify(result ?? null);
+            } catch {
+              toolContent = String(result ?? "");
+            }
+            if (typeof toolContent !== "string") toolContent = String(result ?? "");
+            history.push({ role: "tool", tool_call_id: tc.id, content: toolContent });
+            this.saveConductorHistory(conductor);
+            emit({ kind: "status", text: "工具 " + tc.name + " 完成" });
+          }
+          continue;
+        }
+        finalText = resp.text || "";
+        break;
+      }
+      const markerText = turnImages.map(imageMarker).join("\n");
+      if (markerText) finalText = finalText ? finalText + "\n\n" + markerText : markerText;
+      if (!finalText) {
+        const errText = "模型返回了空内容（无文本且无工具调用），本轮未产生回复；可能是网关截断或生成预算被推理耗尽，可重试。";
+        try {
+          fs.appendFileSync(
+            path.join(this.logsDir, "conductor-error.log"),
+            `[${new Date().toISOString()}] EMPTY RESPONSE: ${errText}\n\n`
+          );
+        } catch {
+          /* ignore */
+        }
+        emit({ kind: "error", error: errText });
+        emit({ kind: "done", code: 1 });
+        return;
+      }
+      {
+        const assistantMsg = { role: "assistant", content: finalText };
+        if (accumulatedReasoning.trim()) assistantMsg.reasoning = accumulatedReasoning;
+        history.push(assistantMsg);
+        this.saveConductorHistory(conductor);
+      }
+      emit({ kind: "done", code: 0 });
+    } catch (e) {
+      try {
+        fs.appendFileSync(
+          path.join(this.logsDir, 'conductor-error.log'),
+          `[${new Date().toISOString()}] TURN FAILED: ${String((e && e.stack) || e)}\n\n`
+        );
+      } catch {
+        /* ignore */
+      }
+      emit({ kind: "error", error: String(e.message || e) });
+      emit({ kind: "done", code: 1 });
+    } finally {
+      if (conductor.activeTurnImages === turnImages) conductor.activeTurnImages = null;
+    }
+  }
+
+  safeJson(s) {
+    if (!s) return {};
+    try {
+      return JSON.parse(s);
+    } catch {
+      return {};
+    }
+  }
+
+  // 发给模型前去掉仅用于界面展示的 thinking/reasoning 字段，并把历史里轻量的 cockpit-image:// 标记展开为 data URL
+  expandMessagesForModel(messages) {
+    return (messages || []).map((m) => {
+      if (!m || typeof m !== "object") return m;
+      let out = m;
+      if (Object.prototype.hasOwnProperty.call(m, "reasoning")) {
+        const { reasoning, ...rest } = m;
+        out = rest;
+      }
+      if (out.role !== "user" || !Array.isArray(out.content)) return out;
+      const parts = [];
+      for (const p of m.content) {
+        if (!p || typeof p !== "object") continue;
+        if (p.type === "image_url" && p.image_url && typeof p.image_url.url === "string") {
+          let url = p.image_url.url;
+          if (/^cockpit-image:\/\//i.test(url)) {
+            try {
+              const r = this.readImage(url);
+              if (r && r.ok) url = r.src;
+            } catch {
+              /* ignore */
+            }
+          }
+          parts.push({ ...p, image_url: { ...(p.image_url || {}), url } });
+        } else {
+          parts.push(p);
+        }
+      }
+      return { ...out, content: parts };
+    });
+  }
+
+  llmTools() {
+    return [
+      { type: "function", function: { name: "dispatch_subagent", description: "在当前主 Agent 下、指定项目目录派发一个子 Agent 执行任务（异步，完成后按 callbackTo 回调，默认回调给当前主 Agent；子任务强制归属当前主 Agent，不能跨主 Agent）。子任务可再派生下级子任务，也可回调同一主 Agent 下的其他任务。提供 sessionId 时在该既有会话内继续执行，而不是新建。", parameters: { type: "object", properties: { project: { type: "string", description: "项目绝对路径" }, tool: { type: "string", description: "子 Agent 工具：opencode / claude / omp 等" }, prompt: { type: "string", description: "给子 Agent 的完整任务说明与验收标准" }, title: { type: "string", description: "简短标题（可选）" }, sessionId: { type: "string", description: "（可选）要恢复继续的既有 OpenCode 会话ID（ses_ 开头）；提供则在该会话内继续" }, callbackTo: { type: "string", description: "（可选）完成回调目标：conductor（主 Agent，默认）或另一个已有任务 id" } }, required: ["project", "tool", "prompt"] } } },
+      { type: "function", function: { name: "get_session_info", description: "根据会话ID（ses_ 开头）查询该 OpenCode 会话的所属工程目录、标题、Todo 进度与最近消息，用于确认/继续某个既有会话（属于其他主 Agent 的会话会被隔离拒绝）。", parameters: { type: "object", properties: { id: { type: "string", description: "OpenCode 会话ID，如 ses_xxx" } }, required: ["id"] } } },
+      { type: "function", function: { name: "list_targets", description: "列出可用的工程/工作区目录。", parameters: { type: "object", properties: {} } } },
+      { type: "function", function: { name: "list_runs", description: "查看当前主 Agent 下的子 Agent 运行状态（已隔离，只返回本主 Agent 自己的任务）。", parameters: { type: "object", properties: {} } } },
+      { type: "function", function: { name: "get_run_log", description: "读取当前主 Agent 下某个子 Agent 运行的日志尾部（只能读本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
+      { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
+      { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
+      { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
+    ];
+  }
+
+  showImage({ path: p, url, src, caption } = {}, conductor) {
+    const c =
+      conductor && conductor.id
+        ? conductor
+        : this.conductors.get(this.resolveConductorId()) || { id: 'conductor', pendingImages: [], activeTurnImages: null };
+    const raw = String(p || url || src || "").trim();
+    if (!raw) return { ok: false, error: "缺少图片路径或 URL" };
+    let card;
+    if (/^https?:\/\//i.test(raw)) {
+      card = { src: raw, kind: "url" };
+    } else if (/^data:image\//i.test(raw)) {
+      if (raw.length > 8 * 1024 * 1024) return { ok: false, error: "图片过大（>8MB）" };
+      card = { src: raw, kind: "url" };
+    } else {
+      let fp = raw;
+      if (/^cockpit-image:\/\/file\//i.test(fp)) {
+        try { fp = decodeURIComponent(fp.slice("cockpit-image://file/".length)); } catch { /* ignore */ }
+      } else if (/^cockpit-image:\/\/url\//i.test(fp)) {
+        const u = decodeURIComponent(fp.slice("cockpit-image://url/".length));
+        return this.showImage({ url: u, caption }, c);
+      } else if (/^file:\/\//i.test(fp)) {
+        try { fp = decodeURIComponent(new URL(fp).pathname); } catch { fp = fp.replace(/^file:\/\//i, ""); }
+      }
+      if (fp.startsWith("~")) fp = path.join(os.homedir(), fp.slice(1));
+      if (!path.isAbsolute(fp)) fp = path.resolve(this.workspace, fp);
+      let st;
+      try { st = fs.statSync(fp); } catch { return { ok: false, error: "图片不存在：" + fp }; }
+      if (!st.isFile()) return { ok: false, error: "不是文件：" + fp };
+      const ext = path.extname(fp).toLowerCase();
+      const mime = IMAGE_MIME[ext];
+      if (!mime) return { ok: false, error: "不支持的图片格式：" + (ext || "无扩展名") };
+      if (st.size > MAX_IMAGE_BYTES) return { ok: false, error: "图片过大（>30MB）" };
+      card = { src: fp, kind: "file" };
+    }
+    const cap = String(caption || "").trim().slice(0, 200);
+    const img = { id: "img_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6), ts: Date.now(), ...card, caption: cap };
+    if (Array.isArray(c.activeTurnImages)) c.activeTurnImages.push(img);
+    else (c.pendingImages || (c.pendingImages = [])).push(img);
+    this.send("orchestrator:update", { type: "image", image: img, conductorId: c.id });
+    return { ok: true, id: img.id, shown: true, kind: img.kind, src: img.src, note: "图片已输出到控制台对话，无需在回复中重复路径" };
+  }
+
+  readImage(input) {
+    let src = String(input || "").trim();
+    if (!src) return { ok: false, error: "缺少图片地址" };
+    if (/^data:image\//i.test(src)) return { ok: true, src };
+    if (/^cockpit-image:\/\/url\//i.test(src)) {
+      try { src = decodeURIComponent(src.slice("cockpit-image://url/".length)); } catch { /* ignore */ }
+      return { ok: true, src };
+    }
+    if (/^https?:\/\//i.test(src)) return { ok: true, src };
+    if (/^cockpit-image:\/\/file\//i.test(src)) {
+      try { src = decodeURIComponent(src.slice("cockpit-image://file/".length)); } catch { /* ignore */ }
+    } else if (/^file:\/\//i.test(src)) {
+      try { src = decodeURIComponent(new URL(src).pathname); } catch { src = src.replace(/^file:\/\//i, ""); }
+    }
+    if (src.startsWith("~")) src = path.join(os.homedir(), src.slice(1));
+    let st;
+    try { st = fs.statSync(src); } catch { return { ok: false, error: "图片不存在：" + src }; }
+    if (!st.isFile()) return { ok: false, error: "不是文件：" + src };
+    const mime = IMAGE_MIME[path.extname(src).toLowerCase()];
+    if (!mime) return { ok: false, error: "不支持的图片格式" };
+    if (st.size > MAX_IMAGE_BYTES) return { ok: false, error: "图片过大（>30MB）" };
+    try {
+      const key = src + '|' + (st.mtimeMs || 0) + '|' + (st.size || 0);
+      const hit = this.imageCache.get(key);
+      if (hit) return { ok: true, src: hit, path: src };
+      const buf = fs.readFileSync(src);
+      const dataUrl = "data:" + mime + ";base64," + buf.toString("base64");
+      this.imageCache.set(key, dataUrl);
+      if (this.imageCache.size > 48) {
+        const first = this.imageCache.keys().next().value;
+        this.imageCache.delete(first);
+      }
+      return { ok: true, src: dataUrl, path: src };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    }
+  }
+
+  async execTool(name, args, conductor) {
+    const cid = conductor && conductor.id ? String(conductor.id) : String(this.conductorId || 'conductor');
+    switch (name) {
+      case "dispatch_subagent":
+        return this.dispatch({ project: args.project, tool: args.tool || "opencode", prompt: args.prompt, title: args.title, sessionId: args.sessionId, callbackTo: args.callbackTo, source: "conductor", conductorId: cid });
+      case "get_session_info":
+        return await this.getSessionInfo(args.id || "", cid);
+      case "list_targets":
+        return { targets: this.targets() };
+      case "list_runs":
+        // 隔离：只返回当前主 Agent 自己的任务
+        return { runs: this.listRuns(cid) };
+      case "get_run_log": {
+        const rid = String(args.id || '');
+        const run = this.runs.get(rid);
+        if (!run) return { error: "运行不存在：" + rid };
+        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法查看" };
+        return { log: this.runLog(rid) };
+      }
+      case "abort_run": {
+        const rid = String(args.id || '');
+        const run = this.runs.get(rid);
+        if (!run) return { error: "运行不存在：" + rid };
+        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法中止" };
+        return { aborted: await this.abortRun(rid) };
+      }
+      case "ingest_task":
+        return await this.ingestTask(args.input || "");
+      case "show_image":
+        return this.showImage({ path: args.path, url: args.url, caption: args.caption, src: args.src }, conductor);
+      default:
+        return { error: "未知工具 " + name };
+    }
+  }
+
+  // ---- 全局会话收藏（会话库）----
+  sessFavList() {
+    const list = store.read().sessFavs || [];
+    return Array.isArray(list) ? list : [];
+  }
+  sessFavToggle(id) {
+    const sid = String(id || '').trim();
+    if (!sid) return { fav: false };
+    const list = this.sessFavList();
+    const next = list.includes(sid) ? list.filter((x) => x !== sid) : [...list, sid];
+    store.patch({ sessFavs: next });
+    this.send('sessfav:changed', { id: sid, fav: next.includes(sid) });
+    return { fav: next.includes(sid) };
+  }
+
+  // 删除一个 OpenCode 会话（opencode 官方命令）
+  async sessionDelete(id) {
+    const sid = String(id || '').trim();
+    if (!sid) return { ok: false, error: '缺少会话ID' };
+    const bin = await this.loginWhich('opencode');
+    if (!bin) return { ok: false, error: '未找到 opencode' };
+    return new Promise((resolve) => {
+      execFile(bin, ['session', 'delete', sid], { timeout: 20000 }, (err, stdout, stderr) => {
+        if (err) return resolve({ ok: false, error: String(stderr || err.message || '').slice(0, 300) });
+        resolve({ ok: true });
+      });
+    });
+  }
+
+  // 根据会话ID查询会话归属工程 / 标题 / Todo / 最近消息（供主 Agent 确认某个既有会话）
+  async getSessionInfo(sessionId, conductorId = '') {
+    const rawSid = String(sessionId || '').trim();
+    const sid = rawSid.replace(/'/g, "''");
+    if (!sid) return { error: '缺少会话ID' };
+    const cid = String(conductorId || '').trim();
+    if (cid) {
+      const owners = this.sessionOwners(rawSid);
+      if (owners.size && !owners.has(cid)) {
+        return { error: '该会话属于其他主 Agent，已隔离，无法访问', sessionId: rawSid };
+      }
+    }
+    const rows = await this.runDb(`SELECT id, title, directory, agent, time_created, time_updated FROM session WHERE id='${sid}' LIMIT 1`);
+    if (!rows.length) return { error: '未找到该会话：' + sessionId, sessionId };
+    const s = rows[0];
+    const todos = await this.runDb(
+      `SELECT content, status, priority FROM todo WHERE session_id='${sid}' ORDER BY position ASC LIMIT 30`,
+    );
+    let recent = [];
+    try {
+      recent = await this.dbMessages(sid, 8);
+    } catch {
+      /* ignore */
+    }
+    return {
+      id: s.id,
+      title: s.title || s.id,
+      directory: s.directory || '',
+      agent: s.agent || '',
+      updatedAt: Number(s.time_updated) || 0,
+      todos: (todos || []).map((t) => ({ text: t.content, status: t.status, priority: t.priority })),
+      recentMessages: recent.map((m) => ({ role: m.role, text: m.text.slice(0, 600) })),
+    };
+  }
+
+  // 对话历史（直连模型内存态；返回 user/assistant/callback 文本、思考过程与附件元信息给前端展示）
+  async conductorMessages(conductorId, limit = 60) {
+    if (typeof conductorId === 'number') {
+      limit = conductorId;
+      conductorId = '';
+    }
+    const wanted = typeof conductorId === 'string' ? conductorId.trim() : '';
+    if (wanted && !this.conductors.has(wanted)) return [];
+    const conductor = this.conductors.get(this.resolveConductorId(wanted));
+    const out = [];
+    const src = ((conductor && conductor.messages) || []).filter((m) => m && (m.role === "user" || m.role === "assistant"));
+    for (let i = 0; i < src.length; i++) {
+      const m = src[i];
+      if (m.role === "assistant") {
+        const text = typeof m.content === "string" ? m.content : "";
+        if (text.trim()) {
+          const item = { id: "m" + i, role: "assistant", text };
+          if (typeof m.reasoning === "string" && m.reasoning.trim()) item.reasoning = m.reasoning;
+          out.push(item);
+        }
+        continue;
+      }
+      const parsed = attach.parseUserContent(m.content);
+      if (parsed.text || parsed.attachments.length) {
+        const isCallback = /^\s*\[(?:子Agent完成|子任务回调|任务回调链超过上限|任务回调)\]/.test(parsed.text || "");
+        const item = { id: "m" + i, role: isCallback ? "callback" : "user", text: parsed.text };
+        if (parsed.attachments.length) item.attachments = parsed.attachments;
+        out.push(item);
+      }
+    }
+    return out.slice(-Math.max(1, Math.min(200, Number(limit) || 60)));
+  }
+
+  // ---- 模型设置 ----
+  llmSettings() {
+    return llm.getSettings();
+  }
+  llmSave(s) {
+    return llm.saveSettings(s);
+  }
+  llmTest(s) {
+    return llm.testConnection(s);
+  }
+  llmModels(s) {
+    return llm.fetchModels(s);
+  }
+  llmProviders() {
+    return llm.loadProviders();
+  }
+
+  // ---------- 子 Agent 派发 ----------
+  taskProtocol(run) {
+    const base = (this.bus && this.bus.base) || 'http://127.0.0.1:5272';
+    const token = this.getConductorBusToken(run.conductorId || 'conductor');
+    const q = token ? 'token=' + encodeURIComponent(token) : '';
+    const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
+    const parent = run.parentId || '主 Agent';
+    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。\n`;
+  }
+
+  async dispatch({ project, tool, prompt, title, source, sessionId, parentId, parentRunId, callbackTo, callbackTarget, depthOverride, wakeDepth, conductorId } = {}) {
+    const proj = String(project || '').trim();
+    const txt = String(prompt || '').trim();
+    const useTool = String(tool || 'opencode').trim();
+    if (!proj || !path.isAbsolute(proj)) throw new Error('project 必须是绝对路径');
+    if (!txt) throw new Error('缺少 prompt');
+    try {
+      if (!fs.statSync(proj).isDirectory()) throw new Error('project 不是目录');
+    } catch {
+      throw new Error('project 目录不存在：' + proj);
+    }
+    const tools = await this.detectTools();
+    if (!tools.find((t) => t.id === useTool)) throw new Error('工具不可用：' + useTool);
+
+    const pid = parentId || parentRunId || null;
+    let parent = null;
+    if (pid) {
+      parent = this.runs.get(String(pid));
+      if (!parent) throw new Error('父任务不存在：' + pid);
+    }
+    const depth = typeof depthOverride === 'number' ? depthOverride : parent ? (parent.depth || 0) + 1 : 0;
+    if (depth > MAX_TASK_DEPTH) throw new Error('任务嵌套层级超过上限（' + MAX_TASK_DEPTH + ' 层）');
+    // 隔离：子任务强制归属父任务所在的主 Agent，不能跨主 Agent 派发
+    let cid = conductorId ? String(conductorId) : '';
+    if (parent) {
+      const pCid = String(parent.conductorId || 'conductor');
+      if (cid && cid !== pCid) throw new Error('子任务必须归属父任务所在的主 Agent（已隔离）');
+      cid = pCid;
+    }
+    if (cid) {
+      if (!this.conductors.has(cid)) throw new Error('主 Agent 不存在或已归档：' + cid);
+    } else {
+      cid = this.resolveConductorId('');
+    }
+    if (sessionId) {
+      const owners = this.sessionOwners(sessionId);
+      if (owners.size && !owners.has(cid)) throw new Error('该会话属于其他主 Agent（已隔离），不能跨主 Agent 续跑');
+    }
+
+    const id = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const rawCb = callbackTo !== undefined && callbackTo !== null && callbackTo !== '' ? callbackTo : callbackTarget;
+    let targets = Array.isArray(rawCb) ? rawCb.map((x) => String(x).trim()).filter(Boolean) : rawCb ? [String(rawCb).trim()] : [];
+    if (!targets.length) targets = [parent ? parent.id : 'conductor'];
+    targets = [...new Set(targets)].map((t) => {
+      if (t === 'parent') return parent ? parent.id : 'conductor';
+      if (t === 'conductor' || t === 'main' || t === 'root' || t === '主Agent') return 'conductor';
+      if (t === id) throw new Error('回调目标不能是自身');
+      const targetRun = this.runs.get(t);
+      if (!targetRun) throw new Error('回调目标不存在：' + t);
+      if (String(targetRun.conductorId || 'conductor') !== cid) throw new Error('回调目标不属于当前主 Agent（已隔离）');
+      return t;
+    });
+
+    const run = {
+      id,
+      title: String(title || txt.slice(0, 40) || '子任务').slice(0, 80),
+      project: proj,
+      tool: useTool,
+      prompt: txt,
+      execPrompt: txt,
+      source: source || null,
+      parentId: parent ? parent.id : null,
+      rootId: cid,
+      conductorId: cid,
+      depth,
+      callbackTargets: targets,
+      callbacks: [],
+      wakeDepth: wakeDepth || 0,
+      resumeSessionId: sessionId ? String(sessionId) : null,
+      status: 'running',
+      startedAt: Date.now(),
+      endedAt: null,
+      result: '',
+      error: '',
+      sessionId: null,
+      pid: null,
+      child: null,
+    };
+    run.execPrompt = txt + this.taskProtocol(run);
+    this.runs.set(id, run);
+    this.emitRun(run);
+    this.persist();
+    this.scheduleChecker();
+
+    try {
+      if (useTool === 'opencode') {
+        await this.dispatchOpenCode(run);
+      } else {
+        await this.dispatchCli(run);
+      }
+    } catch (e) {
+      run.status = 'error';
+      run.error = String(e.message || e);
+      run.endedAt = Date.now();
+      this.emitRun(run);
+      this.persist();
+      throw e;
+    }
+    return this.publicRun(run);
+  }
+
+  async dispatchOpenCode(run) {
+    const bin = await this.loginWhich('opencode');
+    if (!bin) throw new Error('未找到 opencode');
+    const logPath = path.join(this.logsDir, `${run.id}.log`);
+    run.logPath = logPath;
+    const fd = fs.openSync(logPath, 'a');
+    const promptText = run.execPrompt || run.prompt;
+    fs.writeSync(fd, `$ opencode run --format json --dir ${run.project}${run.resumeSessionId ? ' --session ' + run.resumeSessionId : ''}\n\n${promptText}\n\n`);
+    // 支持“在原会话内继续”：提供了 resumeSessionId 就 --session 续跑；否则新建会话
+    const args = run.resumeSessionId
+      ? ['run', '--pure', '--session', run.resumeSessionId, '--format', 'json', promptText]
+      : ['run', '--pure', '--format', 'json', promptText];
+    const child = spawn(bin, args, {
+      cwd: run.project,
+      env: { ...process.env, PWD: run.project, COCKPIT_RUN_ID: run.id, COCKPIT_PARENT_RUN_ID: run.parentId || '', COCKPIT_BUS_BASE: (this.bus && this.bus.base) || '' },
+      stdio: ['ignore', fd, fd],
+    });
+    run.child = child;
+    run.pid = child.pid;
+    run.promptedAt = Date.now();
+    this.emitRun(run);
+    const finish = async (code) => {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+      if (run.status !== 'running') return;
+      // 续跑已有会话直接用 resumeSessionId；新建会话则从日志解析会话 id
+      let sid = run.resumeSessionId || null;
+      if (!sid) {
+        try {
+          const log = fs.readFileSync(logPath, 'utf8');
+          const m = log.match(/"sessionID":"(ses_[^"]+)"/);
+          if (m) sid = m[1];
+        } catch {
+          /* ignore */
+        }
+      }
+      let text = '';
+      if (sid) {
+        try {
+          const msgs = await this.dbMessages(sid, 20);
+          text = (msgs.filter((x) => x.role === 'assistant').pop() || {}).text || '';
+        } catch {
+          /* ignore */
+        }
+      }
+      if (!text) {
+        // 兜底：直接从运行日志的事件里取最后的 text
+        try {
+          const log = fs.readFileSync(logPath, 'utf8');
+          for (const ln of log.split('\n')) {
+            if (!ln.trim()) continue;
+            let e;
+            try {
+              e = JSON.parse(ln);
+            } catch {
+              continue;
+            }
+            if (e.type === 'text' && e.part && e.part.type === 'text' && typeof e.part.text === 'string') text = e.part.text;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      run.sessionId = sid;
+      run.result = text || run.result;
+      run.status = code === 0 ? 'done' : 'error';
+      if (code !== 0) run.error = run.error || `进程退出码 ${code}`;
+      run.endedAt = Date.now();
+      this.onRunFinished(run);
+    };
+    child.on('error', (e) => {
+      run.status = 'error';
+      run.error = String(e.message || e);
+      run.endedAt = Date.now();
+      this.onRunFinished(run);
+    });
+    child.on('exit', (code) => {
+      finish(code).catch(() => {});
+    });
+    // 超时保护：子 Agent 因权限询问/停滞挂住时终止并标记错误，避免永久卡在看板上
+    const subTimer = setTimeout(() => {
+      if (run.status !== 'running') return;
+      run.status = 'error';
+      run.error = '运行超时（30 分钟）已中止';
+      run.endedAt = Date.now();
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* ignore */
+      }
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
+      }, 1500);
+      this.onRunFinished(run);
+    }, 30 * 60 * 1000);
+    child.on('exit', () => clearTimeout(subTimer));
+  }
+
+  async dispatchCli(run) {
+    const bin = await this.loginWhich(run.tool);
+    if (!bin) throw new Error('未找到 CLI：' + run.tool);
+    const args = cliArgs(run.tool, run.execPrompt || run.prompt);
+    const logPath = path.join(this.logsDir, `${run.id}.log`);
+    run.logPath = logPath;
+    const fd = fs.openSync(logPath, 'a');
+    fs.writeSync(fd, `$ ${bin} ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}\n\n`);
+    const child = spawn(bin, args, {
+      cwd: run.project,
+      env: { ...process.env, PWD: run.project, COCKPIT_RUN_ID: run.id, COCKPIT_PARENT_RUN_ID: run.parentId || '', COCKPIT_BUS_BASE: (this.bus && this.bus.base) || '' },
+      stdio: ['ignore', fd, fd],
+    });
+    run.child = child;
+    run.pid = child.pid;
+    this.emitRun(run);
+    const capture = (buf) => {
+      run.result = (run.result + buf.toString()).slice(-MAX_TAIL);
+    };
+    child.stdout && child.stdout.on('data', capture);
+    child.stderr && child.stderr.on('data', capture);
+    child.on('exit', (code) => {
+      if (run.status !== 'running') return;
+      run.status = code === 0 ? 'done' : 'error';
+      run.endedAt = Date.now();
+      if (code !== 0) run.error = run.error || `进程退出码 ${code}`;
+      this.onRunFinished(run);
+    });
+    child.on('error', (e) => {
+      run.status = 'error';
+      run.error = String(e.message || e);
+      run.endedAt = Date.now();
+      this.onRunFinished(run);
+    });
+  }
+
+  onRunFinished(run) {
+    // 运行结束：从日志解析并挂载 usage（无 usage 事件保持 null）
+    try {
+      if (run && run.status !== 'running') this.ensureRunUsage(run);
+    } catch {
+      /* ignore */
+    }
+    this.emitRun(run);
+    this.persist();
+    const tail = (run.result || '').slice(-2500);
+    const summary = `[子Agent完成] run=${run.id}｜父任务=${run.parentId || '主 Agent'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}\n结果摘要：\n${tail || '(无输出)'}`;
+    const targets = Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
+    Promise.all(
+      targets.map((t) => this.routeCallback(run, t, summary, { kind: 'complete' }).catch(() => null)),
+    )
+      .then(() => this.flushPendingCallbacks(run))
+      .catch(() => {});
+    if (!this.hasRunning()) this.stopChecker();
+  }
+
+  async routeCallback(fromRun, targetRaw, text, opts = {}) {
+    const fromId = fromRun ? fromRun.id : opts.from || 'unknown';
+    const ownerRaw = String((fromRun && fromRun.conductorId) || opts.conductorId || '').trim();
+    const ownerCid = ownerRaw && this.conductors.has(ownerRaw) ? ownerRaw : '';
+    let target = String(targetRaw || '').trim();
+    if (!target || target === 'parent') target = fromRun && fromRun.parentId ? fromRun.parentId : 'conductor';
+    if (target === 'main' || target === 'root' || target === '主Agent') target = 'conductor';
+    const clean = String(text || '').trim().slice(-4000);
+    const isConductorTarget = target === 'conductor' || this.conductors.has(target);
+    if (isConductorTarget) {
+      const cid = target === 'conductor' ? ownerCid || this.resolveConductorId(ownerRaw || 'conductor') : target;
+      if (ownerCid && cid !== ownerCid) return { ok: false, error: '回调目标不属于同一主 Agent，已隔离' };
+      if (!this.conductors.has(cid)) return { ok: false, error: '主 Agent 不存在或已归档：' + cid };
+      const msg =
+        opts.kind === 'complete'
+          ? `${clean || '[子Agent完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。`
+          : `[子任务回调] 来自 ${fromId}${fromRun && fromRun.parentId ? '（父任务=' + fromRun.parentId + '）' : ''}\n${clean || '(无内容)'}\n请核对并按需决定后续动作。`;
+      this.sendToConductor(msg, { conductorId: cid }).catch(() => {});
+      return { ok: true, target: 'conductor', conductorId: cid, mode: 'conductor' };
+    }
+    const targetRun = this.runs.get(target);
+    if (!targetRun) return { ok: false, error: '回调目标不存在：' + target };
+    if (fromRun && targetRun.id === fromRun.id) return { ok: false, error: '不能回调自身' };
+    if (ownerCid && String(targetRun.conductorId || 'conductor') !== ownerCid) {
+      return { ok: false, error: '回调目标不属于同一主 Agent，已隔离' };
+    }
+    const ev = {
+      id: 'cb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      from: fromId,
+      target: targetRun.id,
+      kind: opts.kind || 'callback',
+      text: clean,
+      ts: Date.now(),
+      woken: false,
+      wakeRunId: null,
+    };
+    targetRun.callbacks = [...(targetRun.callbacks || []), ev].slice(-50);
+    this.emitRun(targetRun);
+    this.persist();
+    if (targetRun.status === 'running') {
+      return { ok: true, target: targetRun.id, queued: true, eventId: ev.id };
+    }
+    ev.woken = true;
+    this.emitRun(targetRun);
+    this.persist();
+    try {
+      const cont = await this.wakeTaskWithCallback(targetRun, [ev]);
+      if (cont) ev.wakeRunId = cont.id;
+      this.emitRun(targetRun);
+      this.persist();
+      return { ok: true, target: targetRun.id, queued: false, wakeRunId: cont && cont.id, eventId: ev.id };
+    } catch (e) {
+      ev.woken = false;
+      ev.error = String(e.message || e);
+      this.emitRun(targetRun);
+      this.persist();
+      return { ok: false, target: targetRun.id, error: ev.error };
+    }
+  }
+
+  flushPendingCallbacks(run) {
+    if (!run || run.status === 'running') return;
+    const pending = (run.callbacks || []).filter((e) => !e.woken);
+    if (!pending.length) return;
+    const batch = pending.slice(-10);
+    for (const e of pending.slice(0, -10)) {
+      e.woken = true;
+      e.error = '回调过多，仅投递最新 10 条';
+    }
+    for (const e of batch) e.woken = true;
+    this.emitRun(run);
+    this.persist();
+    this.wakeTaskWithCallback(run, batch)
+      .then((cont) => {
+        if (cont) for (const e of batch) e.wakeRunId = cont.id;
+        this.emitRun(run);
+        this.persist();
+      })
+      .catch((e) => {
+        for (const ev of batch) {
+          ev.woken = false;
+          ev.error = String(e.message || e);
+        }
+        this.emitRun(run);
+        this.persist();
+      });
+  }
+
+  async wakeTaskWithCallback(targetRun, events) {
+    const wakeDepth = (targetRun.wakeDepth || 0) + 1;
+    if (wakeDepth > MAX_WAKE_CHAIN) {
+      const msg = `[任务回调链超过上限] 任务 ${targetRun.id}（${targetRun.title}）连续回调唤醒 ${wakeDepth - 1} 次，已停止续跑；请主 Agent 人工核对。`;
+      this.sendToConductor(msg, { conductorId: targetRun.conductorId || 'conductor' }).catch(() => {});
+      throw new Error('回调唤醒链超过上限（' + MAX_WAKE_CHAIN + '）');
+    }
+    const lines = events
+      .map((e) => `- 来自 ${e.from}${e.kind === 'complete' ? '（任务完成）' : '（回调）'}：${e.text || '(无内容)'}`)
+      .join('\n');
+    const prompt = `[收到任务回调]\n你之前负责的任务：${targetRun.title}（${targetRun.id}）\n以下回调已到达：\n${lines}\n\n原任务说明：\n${targetRun.prompt || targetRun.title}\n\n请结合回调内容继续完成或核验原任务，并输出结果摘要。`;
+    const useSession = targetRun.tool === 'opencode' && targetRun.sessionId ? targetRun.sessionId : undefined;
+    const targets =
+      Array.isArray(targetRun.callbackTargets) && targetRun.callbackTargets.length
+        ? targetRun.callbackTargets
+        : [targetRun.parentId || 'conductor'];
+    return this.dispatch({
+      project: targetRun.project,
+      tool: targetRun.tool,
+      prompt,
+      title: ('续跑：' + targetRun.title).slice(0, 80),
+      source: 'callback',
+      sessionId: useSession,
+      parentId: targetRun.id,
+      conductorId: targetRun.conductorId || 'conductor',
+      callbackTo: targets,
+      depthOverride: targetRun.depth || 0,
+      wakeDepth,
+    });
+  }
+
+  scheduleChecker() {
+    if (this.checker) return;
+    this.checker = setInterval(() => this.checkOnce().catch(() => {}), CHECK_INTERVAL);
+  }
+
+  stopChecker() {
+    if (this.checker) {
+      clearInterval(this.checker);
+      this.checker = null;
+    }
+  }
+
+  hasRunning() {
+    return [...this.runs.values()].some((r) => r.status === 'running');
+  }
+
+  async checkOnce() {
+    const running = [...this.runs.values()].filter((r) => r.status === 'running');
+    if (!running.length) {
+      this.stopChecker();
+      return;
+    }
+    // 兜底：正常情况由子进程 exit 事件收尾；这里只处理“进程已消失但没触发收尾”的异常情况
+    for (const run of running) {
+      if (!run.pid) continue;
+      try {
+        process.kill(run.pid, 0);
+      } catch {
+        if (run.status === 'running') {
+          run.status = 'done';
+          run.endedAt = run.endedAt || Date.now();
+          this.onRunFinished(run);
+        }
+      }
+    }
+    if (!this.hasRunning()) this.stopChecker();
+  }
+
+  async abortRun(id) {
+    const run = this.runs.get(id);
+    if (!run) return false;
+    if (run.status !== 'running') return false;
+    try {
+      // 中止实际执行进程（opencode run / CLI 子进程）
+      if (run.child) {
+        try {
+          run.child.kill('SIGTERM');
+        } catch {
+          /* ignore */
+        }
+        setTimeout(() => {
+          try {
+            run.child && run.child.kill('SIGKILL');
+          } catch {
+            /* ignore */
+          }
+        }, 2500);
+      } else if (run.pid) {
+        try {
+          process.kill(run.pid, 'SIGTERM');
+        } catch {
+          /* ignore */
+        }
+        setTimeout(() => {
+          try {
+            process.kill(run.pid, 'SIGKILL');
+          } catch {
+            /* ignore */
+          }
+        }, 2500);
+      }
+      run.status = 'aborted';
+      run.endedAt = Date.now();
+      try {
+        this.ensureRunUsage(run);
+      } catch {
+        /* ignore */
+      }
+      this.emitRun(run);
+      this.persist();
+      if (!this.hasRunning()) this.stopChecker();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  listRuns(conductorId) {
+    const want = conductorId ? String(conductorId) : '';
+    return [...this.runs.values()]
+      .filter((r) => !want || String(r.conductorId || 'conductor') === want)
+      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
+      .map((r) => this.publicRun(r));
+  }
+
+  runLog(id) {
+    const run = this.runs.get(id);
+    if (!run) return '';
+    if (run.logPath) {
+      try {
+        const buf = fs.readFileSync(run.logPath, 'utf8');
+        return buf.slice(-MAX_TAIL);
+      } catch {
+        /* ignore */
+      }
+    }
+    return run.result || '';
+  }
+
+  targets() {
+    try {
+      return (this.opts.getRoots && this.opts.getRoots()) || [];
+    } catch {
+      return [];
+    }
+  }
+
+  async status() {
+    let tools = [];
+    try {
+      tools = await this.detectTools();
+    } catch {
+      tools = [];
+    }
+    return {
+      ready: !!this.readyFlag,
+      starting: !!this.ensuring,
+      busBase: this.bus?.base || null,
+      conductorId: this.conductorId,
+      tools,
+      runs: this.listRuns(),
+    };
+  }
+
+  // ---------- 任务源 ----------
+  async ingestTask(input) {
+    const raw = String(input || '').trim();
+    if (!raw) throw new Error('任务源为空');
+    // 普通 URL：抓取正文
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const r = await fetch(raw, { signal: ctrl.signal, headers: { 'user-agent': 'Cockpit/0.1' } });
+        clearTimeout(timer);
+        const html = await r.text();
+        const title = (html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || raw;
+        const text = html
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 8000);
+        return { kind: 'url', url: raw, title: title.trim(), text };
+      } catch (e) {
+        return { kind: 'url', url: raw, title: raw, text: '', error: '抓取失败：' + String(e.message || e) };
+      }
+    }
+    // 其他协议 / 深链（zentao://、slack://、obsidian://…）：无法读取正文，交给上层决定是否用系统打开
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+      return { kind: 'deeplink', url: raw, title: raw, text: '' };
+    }
+    return { kind: 'text', title: raw.slice(0, 60), text: raw };
+  }
+
+  // ---------- 本地派发总线（供主 Agent 用 curl 调用）----------
+  async startBus() {
+    if (this.bus) return;
+    const port = await this.freePort(5272);
+    const base = `http://127.0.0.1:${port}`;
+    const srv = http.createServer((req, res) => this.onBusRequest(req, res));
+    srv.on('error', () => {});
+    srv.listen(port, '127.0.0.1', () => {
+      this.bus = { server: srv, port, base };
+      this.emit('bus-ready');
+    });
+  }
+
+  readBody(req) {
+    return new Promise((resolve) => {
+      let data = '';
+      req.on('data', (c) => {
+        data += c;
+        if (data.length > 1e6) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          resolve(data ? JSON.parse(data) : {});
+        } catch {
+          resolve({});
+        }
+      });
+      req.on('error', () => resolve({}));
+    });
+  }
+
+  async onBusRequest(req, res) {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const send = (code, obj) => {
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(obj));
+    };
+    try {
+      // 总线隔离：所有 /cockpit/* 请求必须携带当前主 Agent 的隔离令牌，只能看到/操作本主 Agent 的数据
+      const token = String(url.searchParams.get('token') || req.headers['x-cockpit-token'] || '').trim();
+      const cid = this.resolveBusToken(token);
+      if (!cid || !this.conductors.has(cid)) {
+        return send(401, { ok: false, error: '缺少或无效的总线令牌：请使用当前主 Agent 提示/任务协议里带 token 的地址（各主 Agent 相互隔离）' });
+      }
+      const ownsRun = (run, c) => !!run && String(run.conductorId || 'conductor') === c;
+      if (req.method === 'GET' && url.pathname === '/cockpit/status') {
+        return send(200, { ok: true, tools: await this.detectTools(), targets: this.targets(), conductorId: cid, runs: this.listRuns(cid) });
+      }
+      if (req.method === 'GET' && url.pathname === '/cockpit/targets') {
+        return send(200, { ok: true, targets: this.targets() });
+      }
+      if (req.method === 'GET' && url.pathname === '/cockpit/runs') {
+        return send(200, { ok: true, runs: this.listRuns(cid), conductorId: cid });
+      }
+      if (req.method === 'GET' && url.pathname === '/cockpit/run') {
+        const id = url.searchParams.get('id') || '';
+        const run = this.runs.get(id);
+        if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
+        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他主 Agent，已隔离' });
+        const publicRun = this.publicRun(run);
+        return send(200, { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun });
+      }
+      if (req.method === 'POST' && url.pathname === '/cockpit/dispatch') {
+        const body = await this.readBody(req);
+        if (body.conductorId && String(body.conductorId).trim() !== cid) {
+          return send(403, { ok: false, error: '不能向其他主 Agent 派发任务（已隔离）' });
+        }
+        const pid = String(body.parentId || body.parentRunId || '').trim();
+        if (pid) {
+          const parent = this.runs.get(pid);
+          if (!parent) return send(404, { ok: false, error: '父任务不存在：' + pid });
+          if (!ownsRun(parent, cid)) return send(403, { ok: false, error: '父任务属于其他主 Agent，已隔离' });
+        }
+        const run = await this.dispatch({ ...body, conductorId: cid });
+        return send(200, { ok: true, id: run.id, run });
+      }
+      if (req.method === 'POST' && url.pathname === '/cockpit/ingest') {
+        const body = await this.readBody(req);
+        return send(200, { ok: true, task: await this.ingestTask(body.input) });
+      }
+      if (req.method === 'POST' && url.pathname === '/cockpit/show-image') {
+        const body = await this.readBody(req);
+        const r = this.showImage(body, this.conductors.get(cid));
+        return send(r.ok ? 200 : 400, r);
+      }
+      if (req.method === 'POST' && url.pathname === '/cockpit/callback') {
+        const body = await this.readBody(req);
+        const fromId = String(body.from || body.fromId || '').trim();
+        if (!fromId) return send(400, { ok: false, error: '缺少 from（来源任务id）' });
+        const fromRun = this.runs.get(fromId);
+        if (!fromRun) return send(404, { ok: false, error: '来源任务不存在：' + fromId });
+        if (!ownsRun(fromRun, cid)) return send(403, { ok: false, error: '来源任务属于其他主 Agent，已隔离' });
+        const text = String(body.summary || body.text || body.message || '').trim();
+        if (!text) return send(400, { ok: false, error: '缺少 summary（回调内容）' });
+        const r = await this.routeCallback(fromRun, body.target || body.to || 'parent', text, { kind: body.kind || 'manual', conductorId: cid });
+        return send(r.ok ? 200 : 400, r);
+      }
+      send(404, { ok: false, error: 'not found' });
+    } catch (e) {
+      send(500, { ok: false, error: String(e.message || e) });
+    }
+  }
+
+  shutdown() {
+    this.stopChecker();
+    try {
+      if (this.bus?.server) this.bus.server.close();
+    } catch {
+      /* ignore */
+    }
+    for (const r of this.runs.values()) {
+      if (r.status === 'running' && r.pid) {
+        try {
+          process.kill(r.pid, 'SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+}
+
+function detectLang(s) {
+  const t = String(s || '');
+  if (/[\u4e00-\u9fff]/.test(t)) return '中文';
+  if (/[\u3040-\u30ff]/.test(t)) return '日语';
+  if (/[\uac00-\ud7af]/.test(t)) return '韩语';
+  return '英文';
+}
+
+function cliArgs(tool, prompt) {  switch (tool) {
+    case 'claude':
+      return ['-p', prompt];
+    case 'codex':
+      return ['exec', prompt];
+    case 'cursor':
+      return ['-p', prompt];
+    case 'gemini':
+      return ['-p', prompt];
+    case 'aider':
+      return ['--message', prompt, '--yes'];
+    case 'omp':
+    case 'pi':
+    default:
+      return [prompt];
+  }
+}
+
+// 模型上下文视图缓存：同一个原始消息对象不重复做压缩字符串处理
+const MODEL_VIEW_CACHE = new WeakMap();
+
+function shrinkForModel(text, head, tail) {
+  const s = String(text == null ? '' : text);
+  if (s.length <= head + tail + 80) return s;
+  const omitted = s.length - head - tail;
+  return s.slice(0, head) + `\n…[上下文压缩：省略 ${omitted} 字符；原始内容仍完整保存在本机会话历史中，需要细节时可让工具精确查询]…\n` + s.slice(-tail);
+}
+
+function modelViewEntry(m, tight) {
+  if (!m || typeof m !== 'object' || m.role === 'system') {
+    const out = m;
+    return { out, len: safeJsonLen(out) };
+  }
+  const sig = tight ? 1 : 0;
+  const hit = MODEL_VIEW_CACHE.get(m);
+  if (hit && hit[sig]) return hit[sig];
+  let out = m;
+  if (m.role === 'tool') {
+    if (typeof m.content === 'string' && m.content.length > (tight ? 1200 : TOOL_VIEW_CHARS)) {
+      out = { ...m, content: shrinkForModel(m.content, tight ? 750 : 2000, tight ? 250 : 800) };
+    }
+  } else if (m.role === 'assistant') {
+    if (typeof m.content === 'string' && m.content.length > ASSISTANT_VIEW_CHARS) {
+      out = { ...m, content: shrinkForModel(m.content, tight ? 2500 : 5200, tight ? 1000 : 2500) };
+    }
+  } else if (m.role === 'user') {
+    if (typeof m.content === 'string' && m.content.length > USER_VIEW_CHARS) {
+      out = { ...m, content: shrinkForModel(m.content, 16000, 6000) };
+    } else if (Array.isArray(m.content)) {
+      let changed = false;
+      const parts = m.content.map((p) => {
+        if (p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string' && p.text.length > USER_VIEW_CHARS) {
+          changed = true;
+          return { ...p, text: shrinkForModel(p.text, 16000, 6000) };
+        }
+        return p;
+      });
+      if (changed) out = { ...m, content: parts };
+    }
+  }
+  const entry = { out, len: safeJsonLen(out) };
+  const prev = hit || {};
+  prev[sig] = entry;
+  MODEL_VIEW_CACHE.set(m, prev);
+  return entry;
+}
+
+function safeJsonLen(v) {
+  try {
+    return JSON.stringify(v).length;
+  } catch {
+    return String((v && v.content) || '').length;
+  }
+}
+
+function emptyConductorMemory() {
+  return { schema: 1, folded: 0, faded: 0, entries: [], updatedAt: 0 };
+}
+
+function clipOneLine(v, max) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  if (max <= 1) return s.slice(0, max);
+  return s.slice(0, max - 1) + '…';
+}
+
+function condenseForMemory(text, head = 220, tail = 80) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (s.length <= head + tail) return s;
+  return s.slice(0, head).trimEnd() + ' … ' + s.slice(-tail).trimStart();
+}
+
+function messageText(m) {
+  if (!m || typeof m !== 'object') return '';
+  if (typeof m.content === 'string') return m.content;
+  if (Array.isArray(m.content)) {
+    return m.content
+      .map((p) => {
+        if (!p || typeof p !== 'object') return '';
+        if (typeof p.text === 'string') return p.text;
+        if (p.type === 'image_url') return '[图片/附件]';
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (m.content && typeof m.content === 'object') {
+    try {
+      return JSON.stringify(m.content);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function compressUserForMemory(text) {
+  const s = String(text || '').trim();
+  if (/^\[子Agent完成\]/.test(s)) {
+    const idx = s.indexOf('\n结果摘要：');
+    const header = idx >= 0 ? s.slice(0, idx) : s.split('\n')[0];
+    const body = idx >= 0 ? s.slice(idx + '\n结果摘要：'.length) : '';
+    const field = (k) => {
+      const m = header.match(new RegExp(k + '=([^｜\\n]+)'));
+      return m ? m[1].trim() : '';
+    };
+    const parts = [];
+    const run = field('run');
+    const title = field('标题');
+    const status = field('状态');
+    const proj = field('项目');
+    if (run) parts.push(run);
+    if (title) parts.push(title);
+    if (status) parts.push('状态=' + status);
+    if (proj) {
+      const base = path.basename(proj.replace(/\/+$/, ''));
+      if (base) parts.push('项目=' + base);
+    }
+    const head = parts.length ? '[子Agent完成] ' + parts.join('｜') : clipOneLine(header, 220);
+    return clipOneLine(head, 220) + (body ? ' → ' + clipOneLine(body, 180) : '');
+  }
+  return condenseForMemory(s, 240, 80);
+}
+
+// 把一段旧会话压缩成记忆条目（只用于模型上下文，不改动原始历史）
+function memoryEntriesFromChunk(chunk) {
+  const out = [];
+  const arr = Array.isArray(chunk) ? chunk : [];
+  for (let i = 0; i < arr.length; i++) {
+    const m = arr[i];
+    if (!m || typeof m !== 'object' || m.role === 'system') continue;
+    if (m.role === 'user') {
+      const t = compressUserForMemory(messageText(m));
+      if (t) out.push({ level: 1, role: 'user', text: t });
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const tcs = Array.isArray(m.tool_calls) ? m.tool_calls.filter((tc) => tc && tc.function && tc.function.name) : [];
+      if (tcs.length) {
+        const results = new Map();
+        let j = i + 1;
+        while (j < arr.length && arr[j] && arr[j].role === 'tool') {
+          results.set(arr[j].tool_call_id, arr[j].content);
+          j++;
+        }
+        for (const tc of tcs) {
+          const args = clipOneLine(tc.function.arguments || '', 160);
+          const rawRes = results.get(tc.id);
+          let res = '';
+          if (rawRes != null) {
+            if (typeof rawRes === 'string') {
+              res = clipOneLine(rawRes, 180);
+            } else {
+              try {
+                res = clipOneLine(JSON.stringify(rawRes), 180);
+              } catch {
+                res = clipOneLine(String(rawRes), 180);
+              }
+            }
+          }
+          out.push({ level: 1, role: 'tool', text: `${tc.function.name}(${args})${res ? ' → ' + res : ''}` });
+        }
+        i = j - 1;
+        continue;
+      }
+      const t = condenseForMemory(messageText(m), 240, 90);
+      if (t) out.push({ level: 1, role: 'assistant', text: t });
+      continue;
+    }
+    if (m.role === 'tool') {
+      let raw = '';
+      if (typeof m.content === 'string') raw = m.content;
+      else {
+        try {
+          raw = JSON.stringify(m.content ?? '');
+        } catch {
+          raw = String(m.content ?? '');
+        }
+      }
+      const t = clipOneLine(raw, 200);
+      if (t) out.push({ level: 1, role: 'tool', text: '结果: ' + t });
+    }
+  }
+  return out;
+}
+
+function sanitizeConductorMessages(list) {
+  const src = Array.isArray(list) ? list : [];
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const m = src[i];
+    if (!m || typeof m !== 'object') continue;
+    if (m.role === 'system') continue;
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') {
+        if (!m.content.trim()) continue;
+        out.push({ role: 'user', content: m.content });
+        continue;
+      }
+      if (Array.isArray(m.content)) {
+        const parts = [];
+        for (const p of m.content) {
+          if (!p || typeof p !== 'object') continue;
+          if (p.type === 'text' && typeof p.text === 'string' && p.text.trim()) {
+            parts.push({ type: 'text', text: p.text });
+          } else if (
+            p.type === 'image_url' &&
+            p.image_url &&
+            typeof p.image_url.url === 'string' &&
+            /^(data:image\/|cockpit-image:\/\/|https?:\/\/)/i.test(p.image_url.url)
+          ) {
+            parts.push({ type: 'image_url', image_url: { url: p.image_url.url } });
+          }
+        }
+        if (parts.length) out.push({ role: 'user', content: parts });
+      }
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const tcs = Array.isArray(m.tool_calls)
+        ? m.tool_calls.filter((tc) => tc && tc.id && tc.function && tc.function.name)
+        : [];
+      if (tcs.length) {
+        const ids = new Set(tcs.map((tc) => tc.id));
+        const tools = [];
+        let j = i + 1;
+        while (j < src.length && src[j] && src[j].role === 'tool') {
+          const tm = src[j];
+          if (ids.has(tm.tool_call_id)) {
+            tools.push({
+              role: 'tool',
+              tool_call_id: tm.tool_call_id,
+              content: typeof tm.content === 'string' ? tm.content : JSON.stringify(tm.content ?? ''),
+            });
+          }
+          j++;
+        }
+        const got = new Set(tools.map((t) => t.tool_call_id));
+        if ([...ids].every((id) => got.has(id))) {
+          out.push({
+            role: 'assistant',
+            content: typeof m.content === 'string' ? m.content : '',
+            ...(typeof m.reasoning === 'string' && m.reasoning.trim() ? { reasoning: m.reasoning } : {}),
+            tool_calls: tcs.map((tc) => ({
+              id: tc.id,
+              type: tc.type || 'function',
+              function: {
+                name: tc.function.name,
+                arguments: typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments || {}),
+              },
+            })),
+          });
+          out.push(...tools);
+        }
+        i = j - 1;
+        continue;
+      }
+      if (typeof m.content === 'string' && m.content.trim()) {
+        out.push({
+          role: 'assistant',
+          content: m.content,
+          ...(typeof m.reasoning === 'string' && m.reasoning.trim() ? { reasoning: m.reasoning } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeMessage(m) {
+  if (!m || typeof m !== 'object') return null;
+  const type = m.type || m.role || '';
+  let role = 'assistant';
+  if (type === 'user') role = 'user';
+  else if (type === 'system' || type === 'synthetic') role = 'system';
+  else role = 'assistant';
+  let text = '';
+  if (typeof m.text === 'string') text = m.text;
+  if (!text && Array.isArray(m.parts)) {
+    text = m.parts
+      .filter((p) => p && (p.type === 'text' || p.type === 'reasoning') && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('\n');
+  }
+  if (!text && Array.isArray(m.content)) {
+    text = m.content
+      .filter((p) => p && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('\n');
+  }
+  if (!text || !text.trim()) return null;
+  return { id: m.id || '', role, text: text.trim() };
+}
+
+function lastAssistantText(msgs) {
+  for (let i = (msgs || []).length - 1; i >= 0; i--) {
+    const n = normalizeMessage(msgs[i]);
+    if (n && n.role === 'assistant') return n.text;
+  }
+  return '';
+}
+
+module.exports = new Orchestrator();

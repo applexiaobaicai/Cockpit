@@ -1,0 +1,32 @@
+# deps
+node_modules/
+
+# build output
+dist/
+dist-electron/
+out/
+release/
+
+# macOS packaged app
+Cockpit.app/
+*.app/
+
+# 本机运行时数据 / 日志 / 缓存
+.dev.log
+*.log
+dump.rdb
+.DS_Store
+*.local
+
+# 环境与凭据（绝不上传）
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.npmrc
+.netrc
+
+# 编辑器
+.vscode/
+.idea/

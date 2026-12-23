@@ -1,0 +1,13 @@
+{
+  "id": "usage-stats",
+  "name": "用量统计",
+  "title": "用量统计",
+  "version": "1.0.0",
+  "description": "采集并汇总子 Agent 运行的 token 用量：上下文占用 contextTokens、缓存命中率 cacheHitRate、input/output/reasoning/cache 读写与步数",
+  "main": "main.js",
+  "enabledByDefault": true,
+  "panel": {
+    "component": "usage-stats",
+    "title": "用量统计"
+  }
+}
