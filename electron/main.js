@@ -16,6 +16,7 @@ const ptys = require('./lib/pty');
 const orchestrator = require('./lib/orchestrator');
 const llm = require('./lib/llm');
 const plugins = require('./lib/plugins');
+const skills = require('./lib/skills');
 
 let win = null;
 let tray = null;
@@ -512,10 +513,16 @@ function wire() {
   h('orchestrator:conductorArchived', () => orchestrator.listArchivedConductors());
   h('orchestrator:conductorRestore', (id) => orchestrator.restoreConductor(id));
   h('orchestrator:conductorSelect', (id) => orchestrator.selectConductor(id));
+  h('orchestrator:conductorReorder', (ids) => orchestrator.reorderConductors(ids));
   h('plugins:list', () => plugins.list());
   h('plugins:call', (id, action, payload) => plugins.call(id, action, payload));
   h('plugins:setEnabled', (id, enabled) => plugins.setEnabled(id, enabled));
   h('plugins:reload', () => plugins.reload());
+  h('skills:list', (conductorId) => skills.list(conductorId));
+  h('skills:get', (scope, conductorId, id) => skills.get(scope, conductorId, id));
+  h('skills:save', (payload) => skills.save(payload));
+  h('skills:remove', (scope, conductorId, id) => skills.remove(scope, conductorId, id));
+  h('skills:toggle', (scope, conductorId, id, enabled) => skills.toggle(scope, conductorId, id, enabled));
   h('llm:settings', () => orchestrator.llmSettings());
   h('llm:save', (s) => orchestrator.llmSave(s));
   h('llm:test', (s) => orchestrator.llmTest(s));
@@ -659,6 +666,18 @@ if (singleInstanceLock) app.whenReady().then(() => {
     });
   } catch (e) {
     console.error('[plugins] init failed:', e);
+  }
+  try {
+    skills.init({
+      coreDir: path.join(__dirname, '..', 'skills'),
+      conductorSkillsDir: (cid) => path.join(orchestrator.conductorDir(cid), 'skills'),
+      send,
+      onCoreChange: () => {
+        orchestrator.writeBrief().catch(() => {});
+      },
+    });
+  } catch (e) {
+    console.error('[skills] init failed:', e);
   }
   wire();
   createWindow();

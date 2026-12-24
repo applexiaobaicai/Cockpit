@@ -10,6 +10,8 @@ const store = require('./store');
 const llm = require('./llm');
 const attach = require('./attachments');
 const usageParser = require('./usage');
+const skills = require('./skills');
+const agentTools = require('./agent-tools');
 
 /**
  * 总控台 · 全局主 Agent 编排引擎
@@ -99,7 +101,8 @@ class Orchestrator extends EventEmitter {
     this.uploadsDir = path.join(this.root, 'uploads');
     this.conductorsDir = path.join(this.root, 'conductors');
     this.conductorsIndexFile = path.join(this.root, 'conductors.json');
-    for (const d of [this.root, this.workspace, this.logsDir, this.uploadsDir, this.conductorsDir]) {
+    this.subagentSessionsDir = path.join(this.root, 'subagent-sessions');
+    for (const d of [this.root, this.workspace, this.logsDir, this.uploadsDir, this.conductorsDir, this.subagentSessionsDir]) {
       try {
         fs.mkdirSync(d, { recursive: true });
       } catch {
@@ -211,6 +214,8 @@ class Orchestrator extends EventEmitter {
       title: r.title,
       project: r.project,
       tool: r.tool,
+      requestedTool: r.requestedTool || r.tool,
+      mode: r.mode || (r.pid || r.tool !== 'direct' ? 'cli' : 'direct'),
       status: r.status,
       sessionId: r.sessionId || null,
       pid: r.pid || null,
@@ -275,9 +280,22 @@ class Orchestrator extends EventEmitter {
         return { id, label: AGENT_LABELS[id] || id, bin, kind: 'cli' };
       }),
     );
-    const list = found.filter(Boolean);
+    const list = [{ id: 'direct', label: '模型直连', bin: null, kind: 'direct' }, ...found.filter(Boolean)];
     this.toolsCache = { at: now, list };
     return list;
+  }
+
+  // CLI 回退开关：默认关闭（子 Agent 走模型直连）；仅显式开启时才 spawn 旧 CLI 进程
+  legacyCliEnabled() {
+    if (this.opts && this.opts.legacyCli === true) return true;
+    if (process.env.COCKPIT_LEGACY_CLI === '1' || process.env.COCKPIT_LEGACY_CLI === 'true') return true;
+    try {
+      const saved = store.read().orchestrator || {};
+      if (saved.legacyCli === true) return true;
+    } catch {
+      /* ignore */
+    }
+    return false;
   }
 
   freePort(start) {
@@ -402,12 +420,13 @@ class Orchestrator extends EventEmitter {
   }
 
   // ---------- 多主 Agent（conductors）----------
-  makeConductor(id, name, createdAt, updatedAt) {
+  makeConductor(id, name, createdAt, updatedAt, order) {
     return {
       id,
       name: String(name || id),
       createdAt: createdAt || Date.now(),
       updatedAt: updatedAt || Date.now(),
+      order: Number.isFinite(Number(order)) ? Number(order) : 0,
       messages: [],
       memory: emptyConductorMemory(),
       chain: Promise.resolve(),
@@ -458,6 +477,7 @@ class Orchestrator extends EventEmitter {
             name: c.name,
             createdAt: c.createdAt,
             updatedAt: c.updatedAt,
+            order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
             archivedAt: c.archivedAt || null,
           },
           null,
@@ -541,9 +561,14 @@ class Orchestrator extends EventEmitter {
     } catch {
       /* ignore */
     }
+    // 手动排序优先：有 order 字段按 order 升序；缺失 order 的旧数据保持索引原顺序
+    const ordered = list
+      .map((meta, i) => ({ meta, i, order: Number.isFinite(Number(meta.order)) ? Number(meta.order) : i }))
+      .sort((a, b) => a.order - b.order || a.i - b.i)
+      .map((x) => x.meta);
     this.conductors = new Map();
-    for (const meta of list) {
-      const c = this.makeConductor(meta.id, meta.name || meta.id, meta.createdAt, meta.updatedAt);
+    for (const meta of ordered) {
+      const c = this.makeConductor(meta.id, meta.name || meta.id, meta.createdAt, meta.updatedAt, meta.order);
       this.migrateLegacyConductor(meta.id, meta);
       this.loadConductorHistory(c);
       this.writeConductorMeta(c);
@@ -551,7 +576,7 @@ class Orchestrator extends EventEmitter {
     }
     if (!this.conductors.size) {
       // 迁移旧版单主 Agent 历史（conductor-chat.json）为默认主 Agent（id=conductor）
-      const c = this.makeConductor('conductor', '主 Agent', Date.now(), Date.now());
+      const c = this.makeConductor('conductor', '主 Agent', Date.now(), Date.now(), 0);
       try {
         const raw = JSON.parse(fs.readFileSync(this.chatFile, 'utf8'));
         const legacy = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
@@ -746,7 +771,16 @@ class Orchestrator extends EventEmitter {
     }
     const memText = this.renderMemorySection(mem);
     const sysBase = this.conductorBrief(c.id || this.conductorId);
-    const system = { role: 'system', content: memText ? sysBase + '\n\n' + memText : sysBase };
+    let skillsText = '';
+    try {
+      skillsText = skills.renderForPrompt(c.id || this.conductorId, { forSubagent: false });
+    } catch {
+      skillsText = '';
+    }
+    const sysParts = [sysBase];
+    if (memText) sysParts.push(memText);
+    if (skillsText) sysParts.push('## Skills\n\n' + skillsText);
+    const system = { role: 'system', content: sysParts.join('\n\n') };
     return [system, ...recentViews];
   }
 
@@ -757,6 +791,7 @@ class Orchestrator extends EventEmitter {
         name: c.name,
         createdAt: c.createdAt,
         updatedAt: c.updatedAt,
+        order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
       }));
       fs.mkdirSync(this.root, { recursive: true });
       const tmp = this.conductorsIndexFile + '.tmp';
@@ -773,12 +808,40 @@ class Orchestrator extends EventEmitter {
       name: c.name,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
+      order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
       messageCount: (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length,
     };
   }
 
   listConductors() {
     return { activeId: this.conductorId, conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)) };
+  }
+
+  // 手动调整主 Agent 顺序（同时作用于顶部 tab 与历史列表），持久化到 conductors.json 与各 meta.json 的 order 字段
+  reorderConductors(ids) {
+    if (!Array.isArray(ids)) throw new Error('顺序必须是主 Agent ID 数组');
+    const wanted = [];
+    const seen = new Set();
+    for (const raw of ids) {
+      const id = String(raw || '');
+      if (!id || seen.has(id) || !this.conductors.has(id)) continue;
+      seen.add(id);
+      wanted.push(id);
+    }
+    for (const id of this.conductors.keys()) {
+      if (!seen.has(id)) wanted.push(id);
+    }
+    const next = new Map();
+    wanted.forEach((id, i) => {
+      const c = this.conductors.get(id);
+      if (!c) return;
+      c.order = i;
+      this.writeConductorMeta(c);
+      next.set(id, c);
+    });
+    this.conductors = next;
+    this.saveConductorIndex();
+    return this.listConductors();
   }
 
   resolveConductorId(id) {
@@ -837,7 +900,11 @@ class Orchestrator extends EventEmitter {
         name = `主 Agent ${n++}`;
       } while (used.has(name));
     }
-    const c = this.makeConductor(id, name, Date.now(), Date.now());
+    const maxOrder = [...this.conductors.values()].reduce(
+      (m, x) => Math.max(m, Number.isFinite(Number(x.order)) ? Number(x.order) : -1),
+      -1,
+    );
+    const c = this.makeConductor(id, name, Date.now(), Date.now(), maxOrder + 1);
     this.conductors.set(id, c);
     this.conductorId = id;
     this.saveConductorHistory(c);
@@ -915,7 +982,11 @@ class Orchestrator extends EventEmitter {
     if (fs.existsSync(target)) return { ok: false, error: '目标目录已存在：' + target };
     fs.mkdirSync(this.conductorsDir, { recursive: true });
     fs.renameSync(rec.dir, target);
-    const c = this.makeConductor(aid, rec.name || aid, rec.createdAt, rec.updatedAt);
+    const maxOrder = [...this.conductors.values()].reduce(
+      (m, x) => Math.max(m, Number.isFinite(Number(x.order)) ? Number(x.order) : -1),
+      -1,
+    );
+    const c = this.makeConductor(aid, rec.name || aid, rec.createdAt, rec.updatedAt, maxOrder + 1);
     this.loadConductorHistory(c);
     this.conductors.set(aid, c);
     this.conductorId = aid;
@@ -1231,6 +1302,7 @@ Base: ${base}
    - 全部完成后，用简洁的中文向用户总结：完成了什么、改了哪些项目、遗留问题。
 4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用上面带 token 的 /cockpit/runs（只返回当前主 Agent 的任务）。
 5. 涉及跨项目时，分别派发到各自 project 目录，不要在一个项目里硬做另一个项目的事。
+6. 用户说 继续/接着/修复刚才那个/基于上一个任务 → 先用 list_runs（或直接取回调里的会话ID）定位原 run，用 dispatch_subagent 传 sessionId + 原 project + 原 tool；禁止不带 sessionId 重新派发。
 
 ## 处理会话ID（ses_ 开头）
 - 用户提供 ses_ 开头的会话ID时：**先用 get_session_info 工具查询**它属于哪个工程、标题、Todo 与最近消息，再决定怎么继续。
@@ -1292,7 +1364,15 @@ Base: ${base}
         },
       };
       fs.writeFileSync(path.join(this.workspace, 'opencode.json'), JSON.stringify(agentConfig, null, 2), 'utf8');
-      fs.writeFileSync(path.join(this.workspace, 'AGENTS.md'), this.conductorBrief(this.conductorId || 'conductor'), 'utf8');
+      const cid = this.conductorId || 'conductor';
+      let coreSkills = '';
+      try {
+        coreSkills = skills.renderForPrompt(cid, { forSubagent: true });
+      } catch {
+        coreSkills = '';
+      }
+      const brief = this.conductorBrief(cid) + (coreSkills ? '\n\n## Skills\n\n' + coreSkills : '');
+      fs.writeFileSync(path.join(this.workspace, 'AGENTS.md'), brief, 'utf8');
     } catch {
       /* ignore */
     }
@@ -1801,13 +1881,15 @@ Base: ${base}
     const q = token ? 'token=' + encodeURIComponent(token) : '';
     const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
     const parent = run.parentId || '主 Agent';
-    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。\n`;
+    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
   }
 
   async dispatch({ project, tool, prompt, title, source, sessionId, parentId, parentRunId, callbackTo, callbackTarget, depthOverride, wakeDepth, conductorId } = {}) {
     const proj = String(project || '').trim();
     const txt = String(prompt || '').trim();
-    const useTool = String(tool || 'opencode').trim();
+    const useTool = String(tool || 'direct').trim() || 'direct';
+    const legacy = this.legacyCliEnabled();
+    const directMode = !legacy || useTool === 'direct';
     if (!proj || !path.isAbsolute(proj)) throw new Error('project 必须是绝对路径');
     if (!txt) throw new Error('缺少 prompt');
     try {
@@ -1815,8 +1897,10 @@ Base: ${base}
     } catch {
       throw new Error('project 目录不存在：' + proj);
     }
-    const tools = await this.detectTools();
-    if (!tools.find((t) => t.id === useTool)) throw new Error('工具不可用：' + useTool);
+    if (!directMode) {
+      const tools = await this.detectTools();
+      if (!tools.find((t) => t.id === useTool)) throw new Error('工具不可用：' + useTool);
+    }
 
     const pid = parentId || parentRunId || null;
     let parent = null;
@@ -1838,8 +1922,12 @@ Base: ${base}
     } else {
       cid = this.resolveConductorId('');
     }
-    if (sessionId) {
-      const owners = this.sessionOwners(sessionId);
+    const wantedSessionId = sessionId ? String(sessionId).trim() : '';
+    if (wantedSessionId && (!/^[A-Za-z0-9_.-]+$/.test(wantedSessionId) || wantedSessionId === '.' || wantedSessionId === '..')) {
+      throw new Error('sessionId 字符非法：' + wantedSessionId);
+    }
+    if (wantedSessionId) {
+      const owners = this.sessionOwners(wantedSessionId);
       if (owners.size && !owners.has(cid)) throw new Error('该会话属于其他主 Agent（已隔离），不能跨主 Agent 续跑');
     }
 
@@ -1857,11 +1945,18 @@ Base: ${base}
       return t;
     });
 
+    const runSessionId = directMode
+      ? wantedSessionId || `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+      : wantedSessionId || null;
     const run = {
       id,
       title: String(title || txt.slice(0, 40) || '子任务').slice(0, 80),
       project: proj,
-      tool: useTool,
+      // 直连模式下 tool 统一为 direct（requestedTool 保留调用方原始值，如 opencode）；
+      // 旧调用方传 tool:"opencode" 在默认直连模式下同样走模型直连，不再 spawn CLI。
+      tool: directMode ? 'direct' : useTool,
+      requestedTool: useTool,
+      mode: directMode ? 'direct' : 'cli',
       prompt: txt,
       execPrompt: txt,
       source: source || null,
@@ -1872,24 +1967,34 @@ Base: ${base}
       callbackTargets: targets,
       callbacks: [],
       wakeDepth: wakeDepth || 0,
-      resumeSessionId: sessionId ? String(sessionId) : null,
+      resumeSessionId: wantedSessionId || null,
       status: 'running',
       startedAt: Date.now(),
       endedAt: null,
       result: '',
       error: '',
-      sessionId: null,
+      sessionId: runSessionId,
       pid: null,
       child: null,
+      usage: null,
+      abortController: null,
     };
-    run.execPrompt = txt + this.taskProtocol(run);
+    let coreSkills = '';
+    try {
+      coreSkills = skills.renderForPrompt(cid, { forSubagent: true });
+    } catch {
+      coreSkills = '';
+    }
+    run.execPrompt = txt + (coreSkills ? '\n\n---\n## Skills\n\n' + coreSkills : '') + this.taskProtocol(run);
     this.runs.set(id, run);
     this.emitRun(run);
     this.persist();
     this.scheduleChecker();
 
     try {
-      if (useTool === 'opencode') {
+      if (directMode) {
+        this.startSubagentDirect(run);
+      } else if (useTool === 'opencode') {
         await this.dispatchOpenCode(run);
       } else {
         await this.dispatchCli(run);
@@ -1898,11 +2003,236 @@ Base: ${base}
       run.status = 'error';
       run.error = String(e.message || e);
       run.endedAt = Date.now();
-      this.emitRun(run);
-      this.persist();
+      this.onRunFinished(run);
       throw e;
     }
     return this.publicRun(run);
+  }
+
+  // ---------- 子 Agent 模型直连（与主 Agent 同源 llm.streamChat）----------
+  appendRunLog(run, text) {
+    if (!run) return;
+    if (!run.logPath) run.logPath = path.join(this.logsDir, `${run.id}.log`);
+    try {
+      fs.appendFileSync(run.logPath, `[${new Date().toISOString()}] ${text}\n`, 'utf8');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  subagentSessionFile(sessionId) {
+    return path.join(this.subagentSessionsDir, String(sessionId), 'messages.json');
+  }
+
+  loadSubagentSession(sessionId) {
+    if (!sessionId) return [];
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.subagentSessionFile(sessionId), 'utf8'));
+      const list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.messages) ? raw.messages : [];
+      return list.filter((m) => m && typeof m === 'object' && typeof m.role === 'string');
+    } catch {
+      return [];
+    }
+  }
+
+  saveSubagentSession(sessionId, messages) {
+    if (!sessionId) return;
+    try {
+      const file = this.subagentSessionFile(sessionId);
+      this.writeAtomic(file, JSON.stringify({ id: sessionId, updatedAt: Date.now(), messages: messages || [] }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  subagentSystemPrompt(run) {
+    return [
+      '# 子 Agent 任务说明',
+      `你是 Cockpit 任务网络中的子 Agent（run=${run.id}，标题=${run.title || ''}）。`,
+      `项目目录（绝对路径）：${run.project}`,
+      `bash 工具默认在该项目目录内执行；所有文件/工程操作请使用绝对路径，并以实际命令/文件输出为准，不要臆测环境。`,
+      '',
+      '## 任务目标',
+      String(run.prompt || ''),
+      '',
+      '## 本地工具',
+      '你可以使用 bash / read / write / edit / grep / glob / webfetch。',
+      '- 文件类工具路径解析后必须位于项目目录内，越界会被拒绝。',
+      '- 工具执行错误会作为 tool result 返回，请阅读错误后修正，不要编造结果。',
+      '- 工具调用若因权限/目录限制被拒绝（如 workdir 指向项目目录外），请改用项目目录内的 workdir/路径重试，或在最终文本中明确说明失败原因与已完成步骤后收尾，不要静默结束。',
+      '- 本地工具集不含主 Agent 编排工具（dispatch_subagent/abort_run 等）；如需回调父任务或查看本主 Agent 任务网络，按任务协议中的 curl 通道操作，不要操作其他主 Agent 的任务。',
+      '',
+      '## 完成约定',
+      '完成全部工作后，把最终结论/改动摘要作为本轮最终回答直接输出（不要再调用工具）。系统会把最终回答作为 [子Agent完成] 回调父任务。',
+    ].join('\n');
+  }
+
+  startSubagentDirect(run) {
+    const p = Promise.resolve()
+      .then(() => this.subagentTurn(run))
+      .catch((e) => {
+        if (run.status === 'running') {
+          run.status = 'error';
+          run.error = String((e && e.message) || e);
+          run.endedAt = Date.now();
+        }
+        this.onRunFinished(run);
+      });
+    run.task = p;
+  }
+
+  async subagentTurn(run) {
+    const log = (m) => this.appendRunLog(run, m);
+    const steps = [];
+    let finalText = '';
+    let finished = false;
+    const maxSteps = Math.max(1, Number(this.opts && this.opts.maxSubagentSteps) || 30);
+    run.logPath = path.join(this.logsDir, `${run.id}.log`);
+    try {
+      const settings = llm.getSettings();
+      if (!settings) throw new Error('未配置模型 API，请先到「模型设置」配置');
+      const sid = run.sessionId;
+      log(`[direct] 开始 run=${run.id} provider=${settings.provider || ''} model=${settings.model} project=${run.project} session=${sid}`);
+      const history = this.loadSubagentSession(sid);
+      history.push({ role: 'user', content: String(run.execPrompt || run.prompt || '') });
+      this.saveSubagentSession(sid, history);
+      const system = { role: 'system', content: this.subagentSystemPrompt(run) };
+      const tools = agentTools.buildLocalTools({ project: run.project, run });
+      run.abortController = new AbortController();
+      for (let iter = 1; iter <= maxSteps; iter++) {
+        if (run.status !== 'running') return;
+        log(`--- 第 ${iter} 轮：请求模型（上下文 ${history.length} 条消息）`);
+        const requestMessages = [system, ...history];
+        let resp;
+        try {
+          resp = await llm.streamChat({
+            settings,
+            messages: requestMessages,
+            tools,
+            sessionId: sid,
+            signal: run.abortController.signal,
+            onStatus: (t) => log(`[status] ${t}`),
+          });
+        } catch (err) {
+          if (run.status === 'aborted' || (run.abortController && run.abortController.signal.aborted)) {
+            log('[direct] 模型请求已中止');
+            return;
+          }
+          throw err;
+        }
+        if (run.status !== 'running') return;
+        const tokens = providerUsageToTokens(resp.usage) || estimateTokensFromMessages(requestMessages, resp);
+        if (!tokens) throw new Error('无法统计模型用量');
+        steps.push({ tokens, raw: resp.usage || { estimated: true }, cost: providerCost(resp.usage) });
+        run.usage = usageParser.summarizeSteps(steps);
+        this.emitRun(run);
+        log(
+          `[usage] step=${iter} input=${tokens.input} output=${tokens.output} reasoning=${tokens.reasoning} cacheRead=${tokens.cacheRead} cacheWrite=${tokens.cacheWrite} total=${tokens.total}`,
+        );
+        const toolCalls = Array.isArray(resp.toolCalls) ? resp.toolCalls : [];
+        if (toolCalls.length) {
+          history.push({
+            role: 'assistant',
+            content: resp.text || '',
+            ...(resp.reasoning ? { reasoning: resp.reasoning } : {}),
+            tool_calls: toolCalls.map((tc) => ({
+              id: tc.id,
+              type: 'function',
+              function: { name: tc.name, arguments: tc.arguments || '{}' },
+            })),
+          });
+          this.saveSubagentSession(sid, history);
+          for (const tc of toolCalls) {
+            if (run.status !== 'running') return;
+            log(`[tool] ${tc.name}(${clipForLog(tc.arguments || '{}', 800)})`);
+            let result;
+            let args = null;
+            let argError = '';
+            try {
+              args = JSON.parse(tc.arguments || '{}');
+            } catch (e) {
+              argError = '工具参数不是合法 JSON：' + String((e && e.message) || e);
+            }
+            if (argError) result = { error: argError };
+            else if (!args || typeof args !== 'object' || Array.isArray(args)) result = { error: '工具参数必须是 JSON 对象' };
+            else {
+              result = await agentTools.execLocalTool(tc.name, args, {
+                project: run.project,
+                run,
+                signal: run.abortController.signal,
+                emit: log,
+              });
+            }
+            if (
+              result &&
+              typeof result === 'object' &&
+              !Array.isArray(result) &&
+              result.error &&
+              /permission|denied|rejected|拒绝|越界|不允许使用 ~|workdir/i.test(String(result.error))
+            ) {
+              result = {
+                ...result,
+                hint: '该工具调用因权限/目录限制被拒绝。请改用项目目录内的 workdir/路径重试，或在最终文本中说明失败原因与已完成步骤后收尾，不要静默结束。',
+              };
+            }
+            let content;
+            try {
+              content = JSON.stringify(result == null ? null : result);
+            } catch {
+              content = String(result == null ? '' : result);
+            }
+            if (typeof content !== 'string') content = String(content || '');
+            history.push({ role: 'tool', tool_call_id: tc.id, content });
+            this.saveSubagentSession(sid, history);
+            if (run.status !== 'running') return;
+            log(`[tool-result] ${tc.name} → ${clipForLog(content, 1200)}`);
+          }
+          continue;
+        }
+        finalText = String(resp.text || '');
+        history.push({
+          role: 'assistant',
+          content: finalText,
+          ...(resp.reasoning ? { reasoning: resp.reasoning } : {}),
+        });
+        this.saveSubagentSession(sid, history);
+        finished = true;
+        break;
+      }
+      if (!finished && run.status === 'running') {
+        throw new Error(`子 Agent 超过最大步数上限（${maxSteps} 步）仍未完成`);
+      }
+      if (run.status !== 'running') return;
+      if (!finalText.trim()) throw new Error('模型返回空内容（无文本且无可用工具结果）');
+      run.result = finalText;
+      run.status = 'done';
+      run.error = '';
+      run.endedAt = Date.now();
+      if (steps.length) run.usage = usageParser.summarizeSteps(steps);
+      log(`[direct] 完成 status=done resultChars=${finalText.length}`);
+      this.onRunFinished(run);
+    } catch (e) {
+      if (run.status === 'aborted') {
+        log('[direct] 已中止');
+        return;
+      }
+      if (run.status !== 'running') return;
+      run.status = 'error';
+      run.error = String((e && e.message) || e);
+      run.endedAt = Date.now();
+      if (steps.length) {
+        try {
+          run.usage = usageParser.summarizeSteps(steps);
+        } catch {
+          /* ignore */
+        }
+      }
+      log(`[direct] 失败：${run.error}`);
+      this.onRunFinished(run);
+    } finally {
+      run.abortController = null;
+      if (run.status !== 'running') this.onRunFinished(run);
+    }
   }
 
   async dispatchOpenCode(run) {
@@ -1932,7 +2262,10 @@ Base: ${base}
       } catch {
         /* ignore */
       }
-      if (run.status !== 'running') return;
+      if (run.status !== 'running') {
+        this.onRunFinished(run);
+        return;
+      }
       // 续跑已有会话直接用 resumeSessionId；新建会话则从日志解析会话 id
       let sid = run.resumeSessionId || null;
       if (!sid) {
@@ -1974,18 +2307,27 @@ Base: ${base}
       run.sessionId = sid;
       run.result = text || run.result;
       run.status = code === 0 ? 'done' : 'error';
-      if (code !== 0) run.error = run.error || `进程退出码 ${code}`;
+      if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
       run.endedAt = Date.now();
       this.onRunFinished(run);
     };
     child.on('error', (e) => {
-      run.status = 'error';
-      run.error = String(e.message || e);
-      run.endedAt = Date.now();
+      if (run.status === 'running') {
+        run.status = 'error';
+        run.error = String(e.message || e);
+        run.endedAt = Date.now();
+      }
       this.onRunFinished(run);
     });
     child.on('exit', (code) => {
-      finish(code).catch(() => {});
+      finish(code).catch((e) => {
+        if (run.status === 'running') {
+          run.status = 'error';
+          run.error = String((e && e.message) || e);
+          run.endedAt = Date.now();
+        }
+        this.onRunFinished(run);
+      });
     });
     // 超时保护：子 Agent 因权限询问/停滞挂住时终止并标记错误，避免永久卡在看板上
     const subTimer = setTimeout(() => {
@@ -2032,31 +2374,89 @@ Base: ${base}
     child.stdout && child.stdout.on('data', capture);
     child.stderr && child.stderr.on('data', capture);
     child.on('exit', (code) => {
-      if (run.status !== 'running') return;
-      run.status = code === 0 ? 'done' : 'error';
-      run.endedAt = Date.now();
-      if (code !== 0) run.error = run.error || `进程退出码 ${code}`;
+      if (run.status === 'running') {
+        run.status = code === 0 ? 'done' : 'error';
+        run.endedAt = Date.now();
+        if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
+      }
       this.onRunFinished(run);
     });
     child.on('error', (e) => {
-      run.status = 'error';
-      run.error = String(e.message || e);
-      run.endedAt = Date.now();
+      if (run.status === 'running') {
+        run.status = 'error';
+        run.error = String(e.message || e);
+        run.endedAt = Date.now();
+      }
       this.onRunFinished(run);
     });
   }
 
+  readRunLogForDiagnosis(run) {
+    const p = (run && run.logPath) || (run && this.logsDir ? path.join(this.logsDir, `${run.id}.log`) : '');
+    if (!p) return '';
+    try {
+      const buf = fs.readFileSync(p, 'utf8');
+      return buf.length > 24000 ? buf.slice(-24000) : buf;
+    } catch {
+      return '';
+    }
+  }
+
+  diagnoseEmptyRun(run, logText) {
+    const parts = [];
+    const errText = `${run.error || ''}\n${logText || ''}`;
+    if (/user rejected permission|permission (?:denied|rejected|required)|权限被拒绝|拒绝.*权限/i.test(errText)) {
+      parts.push('工具调用被权限系统拒绝（常见诱因：bash 的 workdir/路径指向项目目录外，如 /tmp；应在项目目录内重试）');
+    } else if (/超过最大步数|maxSteps/i.test(errText)) {
+      parts.push('达到最大步数上限');
+    } else if (/路径越界|不在项目目录|不允许使用 ~/i.test(errText)) {
+      parts.push('工具路径越界被本地沙箱拒绝（应使用项目目录内路径）');
+    }
+    const errStr = String(run.error || '');
+    const codeMatch = errStr.match(/退出码\s*(-?\d+)/) || String(logText || '').match(/退出码\s*(-?\d+)/);
+    if (codeMatch) parts.push(`子进程退出码 ${codeMatch[1]}`);
+    else if (/进程被信号终止/.test(errStr)) parts.push('子进程被信号终止（无退出码）');
+    if (run.status === 'aborted') parts.push('运行被中止（abort/shutdown）');
+    else if (/模型返回空内容/.test(errStr)) parts.push('模型返回空内容（无文本且无可用工具结果）');
+    if (run.error && parts.length === 0) parts.push(`错误=${run.error}`);
+    return parts.length ? parts.join('；') : '原因未识别，见日志';
+  }
+
+  buildEmptyResultSummary(run) {
+    const logText = this.readRunLogForDiagnosis(run);
+    const lines = String(logText || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    const keyLines = lines.filter((l) => /permission|rejected|workdir|拒绝|越界|error|失败|退出码|exit|step_finish|tool-result|中止|abort/i.test(l));
+    const picked = (keyLines.length ? keyLines : lines).slice(-6).join('\n');
+    let excerpt = picked || '(无日志)';
+    if (excerpt.length > 800) excerpt = '…' + excerpt.slice(-800);
+    const cause = this.diagnoseEmptyRun(run, logText);
+    return [
+      '空输出诊断：子 Agent 空输出（无最终文本）',
+      `run=${run.id}｜状态=${run.status}｜项目=${run.project}｜工具=${run.tool}${run.requestedTool && run.requestedTool !== run.tool ? '（请求工具=' + run.requestedTool + '）' : ''}｜会话=${run.sessionId || '(无)'}`,
+      `原因归类：${cause}`,
+      `日志摘要（截断）：\n${excerpt}`,
+    ].join('\n');
+  }
+
   onRunFinished(run) {
+    if (!run || run._callbackDispatched) return;
+    if (run.status === 'running') {
+      run.status = 'error';
+      run.error = run.error || '运行异常结束（未设置终止状态）';
+      run.endedAt = run.endedAt || Date.now();
+    }
+    run._callbackDispatched = true;
     // 运行结束：从日志解析并挂载 usage（无 usage 事件保持 null）
     try {
-      if (run && run.status !== 'running') this.ensureRunUsage(run);
+      this.ensureRunUsage(run);
     } catch {
       /* ignore */
     }
     this.emitRun(run);
     this.persist();
-    const tail = (run.result || '').slice(-2500);
-    const summary = `[子Agent完成] run=${run.id}｜父任务=${run.parentId || '主 Agent'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}\n结果摘要：\n${tail || '(无输出)'}`;
+    const rawTail = String(run.result == null ? '' : run.result).slice(-2500);
+    const tail = rawTail.trim() ? rawTail : this.buildEmptyResultSummary(run);
+    const summary = `[子Agent完成] run=${run.id}｜父任务=${run.parentId || '主 Agent'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}｜会话=${run.sessionId || '(无)'}\n结果摘要：\n${tail}`;
     const targets = Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
     Promise.all(
       targets.map((t) => this.routeCallback(run, t, summary, { kind: 'complete' }).catch(() => null)),
@@ -2081,7 +2481,7 @@ Base: ${base}
       if (!this.conductors.has(cid)) return { ok: false, error: '主 Agent 不存在或已归档：' + cid };
       const msg =
         opts.kind === 'complete'
-          ? `${clean || '[子Agent完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。`
+          ? `${clean || '[子Agent完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。若要继续该任务，请用 dispatch_subagent 并带上 sessionId=${fromRun && fromRun.sessionId ? fromRun.sessionId : '<上面的会话ID>'}、project=${fromRun && fromRun.project ? fromRun.project : '<原 project>'}、tool=${fromRun && fromRun.tool ? fromRun.tool : '<原 tool>'}，不要不带 sessionId 新建会话。`
           : `[子任务回调] 来自 ${fromId}${fromRun && fromRun.parentId ? '（父任务=' + fromRun.parentId + '）' : ''}\n${clean || '(无内容)'}\n请核对并按需决定后续动作。`;
       this.sendToConductor(msg, { conductorId: cid }).catch(() => {});
       return { ok: true, target: 'conductor', conductorId: cid, mode: 'conductor' };
@@ -2165,7 +2565,10 @@ Base: ${base}
       .map((e) => `- 来自 ${e.from}${e.kind === 'complete' ? '（任务完成）' : '（回调）'}：${e.text || '(无内容)'}`)
       .join('\n');
     const prompt = `[收到任务回调]\n你之前负责的任务：${targetRun.title}（${targetRun.id}）\n以下回调已到达：\n${lines}\n\n原任务说明：\n${targetRun.prompt || targetRun.title}\n\n请结合回调内容继续完成或核验原任务，并输出结果摘要。`;
-    const useSession = targetRun.tool === 'opencode' && targetRun.sessionId ? targetRun.sessionId : undefined;
+    const useSession =
+      targetRun.sessionId && (targetRun.mode === 'direct' || targetRun.tool === 'opencode' || targetRun.tool === 'direct')
+        ? targetRun.sessionId
+        : undefined;
     const targets =
       Array.isArray(targetRun.callbackTargets) && targetRun.callbackTargets.length
         ? targetRun.callbackTargets
@@ -2228,7 +2631,14 @@ Base: ${base}
     if (!run) return false;
     if (run.status !== 'running') return false;
     try {
-      // 中止实际执行进程（opencode run / CLI 子进程）
+      if (run.abortController) {
+        try {
+          run.abortController.abort();
+        } catch {
+          /* ignore */
+        }
+      }
+      // 中止实际执行进程（直连模式无子进程，CLI 模式终止 opencode run / CLI 子进程）
       if (run.child) {
         try {
           run.child.kill('SIGTERM');
@@ -2258,14 +2668,7 @@ Base: ${base}
       }
       run.status = 'aborted';
       run.endedAt = Date.now();
-      try {
-        this.ensureRunUsage(run);
-      } catch {
-        /* ignore */
-      }
-      this.emitRun(run);
-      this.persist();
-      if (!this.hasRunning()) this.stopChecker();
+      this.onRunFinished(run);
       return true;
     } catch {
       return false;
@@ -2457,19 +2860,37 @@ Base: ${base}
 
   shutdown() {
     this.stopChecker();
-    try {
-      if (this.bus?.server) this.bus.server.close();
-    } catch {
-      /* ignore */
-    }
     for (const r of this.runs.values()) {
-      if (r.status === 'running' && r.pid) {
+      if (r.status !== 'running') continue;
+      if (r.abortController) {
+        try {
+          r.abortController.abort();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (r.child) {
+        try {
+          r.child.kill('SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      } else if (r.pid) {
         try {
           process.kill(r.pid, 'SIGTERM');
         } catch {
           /* ignore */
         }
       }
+      r.status = 'aborted';
+      r.error = r.error || '应用关闭，运行被中止';
+      r.endedAt = Date.now();
+      this.onRunFinished(r);
+    }
+    try {
+      if (this.bus?.server) this.bus.server.close();
+    } catch {
+      /* ignore */
     }
   }
 }
@@ -2480,6 +2901,82 @@ function detectLang(s) {
   if (/[\u3040-\u30ff]/.test(t)) return '日语';
   if (/[\uac00-\ud7af]/.test(t)) return '韩语';
   return '英文';
+}
+
+function clipForLog(v, max) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ');
+  if (s.length <= max) return s;
+  return s.slice(0, max) + `…[已截断：原始 ${s.length} 字符]`;
+}
+
+function providerCost(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  for (const k of ['cost', 'total_cost_usd', 'cost_usd']) {
+    const v = raw[k];
+    if (v !== undefined && v !== null && Number.isFinite(Number(v))) return Number(v);
+  }
+  return null;
+}
+
+// 把各兼容网关返回的 usage 归一化为 usage.js 的 tokens 结构（input=未命中缓存的输入）
+function providerUsageToTokens(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const num = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+  const oc = raw.opencode && typeof raw.opencode === 'object' && raw.opencode.tokens && typeof raw.opencode.tokens === 'object' ? raw.opencode.tokens : null;
+  let input = 0;
+  let output = 0;
+  let reasoning = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  if (oc) {
+    input = num(oc.input);
+    output = num(oc.output);
+    reasoning = num(oc.reasoning);
+    cacheRead = num(oc.cache_read ?? (oc.cache && oc.cache.read));
+    cacheWrite = num(oc.cache_write ?? oc.cache_write_5m) + num(oc.cache_write_1h);
+  } else {
+    const prompt = num(raw.prompt_tokens ?? raw.input_tokens ?? raw.input);
+    const completion = num(raw.completion_tokens ?? raw.output_tokens ?? raw.output);
+    const cached = num(
+      (raw.prompt_tokens_details && raw.prompt_tokens_details.cached_tokens) ??
+        raw.cached_tokens ??
+        raw.cache_read_input_tokens ??
+        (raw.cache && raw.cache.read) ??
+        raw.cacheRead,
+    );
+    const cacheW = num(
+      raw.cache_creation_input_tokens ?? (raw.cache && raw.cache.write) ?? raw.cacheWrite,
+    );
+    cacheRead = cached;
+    cacheWrite = cacheW;
+    input = Math.max(0, prompt - cached);
+    output = completion;
+    reasoning = num(
+      (raw.completion_tokens_details && raw.completion_tokens_details.reasoning_tokens) ??
+        raw.reasoning_tokens ??
+        raw.reasoning_output_tokens ??
+        raw.reasoning,
+    );
+  }
+  if (!input && !output && !reasoning && !cacheRead && !cacheWrite && !num(raw.total_tokens ?? raw.total)) return null;
+  const total = num(raw.total_tokens ?? raw.total) || input + output + reasoning + cacheRead + cacheWrite;
+  return { input, output, reasoning, cacheRead, cacheWrite, total };
+}
+
+function estimateTokensFromMessages(messages, resp) {
+  const approx = (s) => Math.ceil(String(s || '').length / 4);
+  let input = 0;
+  try {
+    input = approx(JSON.stringify(messages || []));
+  } catch {
+    input = 0;
+  }
+  const output = approx(resp && resp.text);
+  const reasoning = approx(resp && resp.reasoning);
+  return { input, output, reasoning, cacheRead: 0, cacheWrite: 0, total: input + output + reasoning };
 }
 
 function cliArgs(tool, prompt) {  switch (tool) {

@@ -12,6 +12,7 @@ const TerminalPanel = lazy(() => import('./components/TerminalPanel'));
 const FileViewer = lazy(() => import('./components/FileViewer'));
 const OrchestratorConsole = lazy(() => import('./components/OrchestratorConsole'));
 const PluginCenter = lazy(() => import('./components/PluginCenter'));
+const SkillsCenter = lazy(() => import('./components/SkillsCenter'));
 
 const api = () => window.devdeck;
 
@@ -24,7 +25,8 @@ export default function App() {
   const [detail, setDetail] = useState<any>(null);
   const [tab, setTab] = useState('overview');
   const [fileTabs, setFileTabs] = useState<{ path: string; name: string }[]>([]);
-  const [mainView, setMainView] = useState<'project' | 'conductor' | 'plugins'>('project');
+  const [mainView, setMainView] = useState<'project' | 'conductor' | 'plugins' | 'skills'>('project');
+  const [conductorId, setConductorId] = useState<string | null>(null);
   const [procs, setProcs] = useState<any[]>([]);
   const [logs, setLogs] = useState<Record<string, string[]>>({});
   const [logTarget, setLogTarget] = useState<string | null>(null);
@@ -148,6 +150,25 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
+
+  useEffect(() => {
+    if (mainView !== 'skills') return;
+    let alive = true;
+    (async () => {
+      try {
+        const r = await api().orchestrator.conductors();
+        if (!alive) return;
+        const list: any[] = Array.isArray(r?.conductors) ? r.conductors : [];
+        const aid = r?.activeId && list.some((c: any) => c.id === r.activeId) ? r.activeId : list[0]?.id || null;
+        setConductorId(aid || null);
+      } catch {
+        if (alive) setConductorId(null);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [mainView]);
 
   const toast = useCallback((msg: string, err = false) => {
     const id = ++toastSeq.current;
@@ -862,6 +883,11 @@ export default function App() {
             onClick={() => setMainView('plugins')}
             title="插件中心：定时任务、免费模型羊毛等可插拔扩展"
           >插件</button>
+          <button
+            className={'btn small' + (mainView === 'skills' ? ' primary' : '')}
+            onClick={() => setMainView('skills')}
+            title="Skills 中心：核心与当前主 Agent 私有 skills"
+          >Skills</button>
           <button className="btn small" onClick={addRoot}>+ 工作区</button>
         </div>
         <div className="sidebar-body"
@@ -900,8 +926,8 @@ export default function App() {
       <main className="main">
         <div className="topbar">
           <div style={{ overflow: 'hidden', minWidth: 0 }}>
-            <div className="title">{mainView === 'conductor' ? '总控台 · 主 Agent 工作台' : mainView === 'plugins' ? '插件中心' : (detail?.name || 'Cockpit')}</div>
-            <div className="path">{mainView === 'conductor' ? '多主 Agent 并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 定时任务 / 免费模型羊毛' : (detail?.dir || '选择一个工程开始')}</div>
+            <div className="title">{mainView === 'conductor' ? '总控台 · 主 Agent 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || 'Cockpit')}</div>
+            <div className="path">{mainView === 'conductor' ? '多主 Agent 并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 定时任务 / 免费模型羊毛' : mainView === 'skills' ? '核心与主 Agent 私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
           </div>
           <div className="spacer" />
           {detail && (
@@ -957,7 +983,7 @@ export default function App() {
           </div>
         )}
 
-        <div className={'content' + (mainView === 'project' && tab === 'terminal' ? ' term-mode' : '') + (mainView === 'project' && tab.startsWith('file:') ? ' file-mode' : '') + (mainView === 'project' && tab === 'logs' ? ' logs-mode' : '') + (mainView === 'conductor' ? ' orch-mode' : '') + (mainView === 'plugins' ? ' plugins-mode' : '')}>
+        <div className={'content' + (mainView === 'project' && tab === 'terminal' ? ' term-mode' : '') + (mainView === 'project' && tab.startsWith('file:') ? ' file-mode' : '') + (mainView === 'project' && tab === 'logs' ? ' logs-mode' : '') + (mainView === 'conductor' ? ' orch-mode' : '') + (mainView === 'plugins' ? ' plugins-mode' : '') + (mainView === 'skills' ? ' skills-mode' : '')}>
           {mainView === 'conductor' && (
             <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载总控台…</div>}>
               <OrchestratorConsole toast={toast} selected={selected} onResume={resumeSessions} />
@@ -967,6 +993,12 @@ export default function App() {
           {mainView === 'plugins' && (
             <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载插件中心…</div>}>
               <PluginCenter toast={toast} />
+            </Suspense>
+          )}
+
+          {mainView === 'skills' && (
+            <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载 Skills 中心…</div>}>
+              <SkillsCenter toast={toast} conductorId={conductorId} />
             </Suspense>
           )}
 

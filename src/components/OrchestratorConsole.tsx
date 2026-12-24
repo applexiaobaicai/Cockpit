@@ -491,6 +491,7 @@ interface ConductorInfo {
   name: string;
   createdAt?: number;
   updatedAt?: number;
+  order?: number;
   messageCount?: number;
 }
 interface ArchivedConductor {
@@ -528,6 +529,8 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
   const [editingCid, setEditingCid] = useState<string | null>(null);
   const [editingWhere, setEditingWhere] = useState<'tab' | 'list' | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [dragCid, setDragCid] = useState<string | null>(null);
+  const [dragOverCid, setDragOverCid] = useState<string | null>(null);
   const editCancelRef = useRef(false);
   const activeCidRef = useRef('');
   activeCidRef.current = activeCid;
@@ -1093,6 +1096,72 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     }
   };
 
+  const reorderConductors = async (fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    if (typeof api()?.orchestrator?.conductorReorder !== 'function') {
+      toast('拖拽排序需重启 Cockpit 后生效（主进程未加载排序接口）', true);
+      return;
+    }
+    const ids = conductors.map((c) => c.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0) return;
+    const prev = conductors;
+    const nextIds = ids.slice();
+    const moved = nextIds.splice(from, 1)[0];
+    nextIds.splice(to, 0, moved);
+    const byId = new Map(prev.map((c) => [c.id, c]));
+    setConductors(nextIds.map((id) => byId.get(id)!).filter(Boolean));
+    try {
+      const r = await api().orchestrator.conductorReorder(nextIds);
+      if (Array.isArray(r?.conductors)) setConductors(r.conductors);
+    } catch (e: any) {
+      setConductors(prev);
+      toast('排序失败：' + (e?.message || e), true);
+    }
+  };
+
+  const beginDragConductor = (cid: string, e: any) => {
+    setDragCid(cid);
+    try {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', cid);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const overConductor = (cid: string, e: any) => {
+    if (!dragCid || dragCid === cid) return;
+    e.preventDefault();
+    try {
+      e.dataTransfer.dropEffect = 'move';
+    } catch {
+      /* ignore */
+    }
+    if (dragOverCid !== cid) setDragOverCid(cid);
+  };
+
+  const dropConductor = (cid: string, e: any) => {
+    e.preventDefault();
+    let from = dragCid || '';
+    if (!from) {
+      try {
+        from = e.dataTransfer.getData('text/plain') || '';
+      } catch {
+        from = '';
+      }
+    }
+    setDragCid(null);
+    setDragOverCid(null);
+    if (from && from !== cid) reorderConductors(from, cid);
+  };
+
+  const endDragConductor = () => {
+    setDragCid(null);
+    setDragOverCid(null);
+  };
+
   const startEditConductor = (c: ConductorInfo, e: any, where: 'tab' | 'list') => {
     e?.stopPropagation?.();
     editCancelRef.current = false;
@@ -1379,16 +1448,28 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
               runs.some((r) => (r.conductorId || 'conductor') === cid && r.status === 'running') ||
               !!(streams[cid] && streams[cid].active);
             const active = cid === activeCid;
+            const dragging = dragCid === cid;
+            const dragOver = !!dragCid && dragOverCid === cid && dragCid !== cid;
             return (
               <div
                 key={cid}
                 role="tab"
                 tabIndex={0}
                 aria-selected={active}
-                className={'orch-agent-tab' + (active ? ' active' : '')}
-                title={`${c.name}（点击切换，双击重命名）`}
+                draggable={editingCid !== cid}
+                className={
+                  'orch-agent-tab' +
+                  (active ? ' active' : '') +
+                  (dragging ? ' dragging' : '') +
+                  (dragOver ? ' dragover' : '')
+                }
+                title={`${c.name}（点击切换，双击重命名，拖拽排序）`}
                 onClick={() => switchConductor(cid)}
                 onDoubleClick={(e) => startEditConductor(c, e, 'tab')}
+                onDragStart={(e) => beginDragConductor(cid, e)}
+                onDragOver={(e) => overConductor(cid, e)}
+                onDrop={(e) => dropConductor(cid, e)}
+                onDragEnd={endDragConductor}
                 onKeyDown={(e) => {
                   if (editingCid === cid) return;
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -1597,13 +1678,35 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                 const busy = cRunning > 0 || !!(streams[cid] && streams[cid].active);
                 const lastRunTs = cRuns.reduce((m, r) => Math.max(m, r.endedAt || r.startedAt || 0), 0);
                 const lastActive = Math.max(lastRunTs, c.updatedAt || 0, c.createdAt || 0);
+                const dragging = dragCid === cid;
+                const dragOver = !!dragCid && dragOverCid === cid && dragCid !== cid;
                 return (
                   <div
                     key={cid}
-                    className={'orch-conductor-row' + (cid === activeCid ? ' active' : '')}
+                    className={
+                      'orch-conductor-row' +
+                      (cid === activeCid ? ' active' : '') +
+                      (dragging ? ' dragging' : '') +
+                      (dragOver ? ' dragover' : '')
+                    }
                     onClick={() => switchConductor(cid)}
-                    title={`${c.name}（双击重命名）`}
+                    onDragOver={(e) => overConductor(cid, e)}
+                    onDrop={(e) => dropConductor(cid, e)}
+                    title={`${c.name}（双击重命名，拖拽左侧手柄排序）`}
                   >
+                    <span
+                      className="orch-drag-handle"
+                      draggable={editingCid !== cid}
+                      title="拖拽调整顺序"
+                      onDragStart={(e) => {
+                        e.stopPropagation();
+                        beginDragConductor(cid, e);
+                      }}
+                      onDragEnd={endDragConductor}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      ⋮⋮
+                    </span>
                     <span className={'dot ' + (busy ? 'run' : 'stop')} />
                     <div className="orch-conductor-main">
                       <div className="orch-conductor-line">

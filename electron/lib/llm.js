@@ -320,13 +320,17 @@ async function streamChat(o = {}) {
   if (!s || !s.baseURL || !s.model) throw new Error('未配置模型 API（请先到「模型设置」选择模型）');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), o.timeoutMs || 120000);
-  if (o.signal) o.signal.addEventListener('abort', () => ctrl.abort());
+  if (o.signal) {
+    if (o.signal.aborted) ctrl.abort();
+    else o.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  }
   const body = {
     model: s.model,
     messages: o.messages || [],
     stream: true,
     temperature: Number(s.temperature ?? 0.7),
   };
+  if (!o.noUsage) body.stream_options = { include_usage: true };
   if (o.tools && o.tools.length) body.tools = o.tools;
   try {
     const sessionId = o.sessionId || s.sessionId || 'ses_cockpit_conductor';
@@ -350,6 +354,7 @@ async function streamChat(o = {}) {
     let buf = '';
     let text = '';
     let reasoning = '';
+    let usage = null;
     const toolCalls = [];
     const toolMap = new Map(); // index -> {id,name,arguments}
     const done = () => {
@@ -380,13 +385,14 @@ async function streamChat(o = {}) {
         }
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
-        if (data === '[DONE]') { done(); return { text, reasoning, toolCalls }; }
+        if (data === '[DONE]') { done(); return { text, reasoning, toolCalls, usage }; }
         let j;
         try {
           j = JSON.parse(data);
         } catch {
           continue;
         }
+        if (j && j.usage && typeof j.usage === 'object') usage = j.usage;
         const delta = j.choices && j.choices[0] && j.choices[0].delta;
         if (!delta) continue;
         const reasoningChunk = pickReasoningDelta(delta) || pickReasoningDelta(j);
@@ -410,7 +416,7 @@ async function streamChat(o = {}) {
       }
     }
     done();
-    return { text, reasoning, toolCalls };
+    return { text, reasoning, toolCalls, usage };
   } finally {
     clearTimeout(timer);
   }

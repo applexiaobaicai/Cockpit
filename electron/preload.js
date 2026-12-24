@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('devdeck', {
     archivedConductors: () => ipcRenderer.invoke('orchestrator:conductorArchived'),
     conductorRestore: (id) => ipcRenderer.invoke('orchestrator:conductorRestore', id),
     conductorSelect: (id) => ipcRenderer.invoke('orchestrator:conductorSelect', id),
+    conductorReorder: (ids) => ipcRenderer.invoke('orchestrator:conductorReorder', ids),
     onUpdate: (cb) => on('orchestrator:update', cb),
   },
   plugins: {
@@ -126,6 +127,14 @@ contextBridge.exposeInMainWorld('devdeck', {
     setEnabled: (id, enabled) => ipcRenderer.invoke('plugins:setEnabled', id, enabled),
     reload: () => ipcRenderer.invoke('plugins:reload'),
     onUpdate: (cb) => on('plugin:update', cb),
+  },
+  skills: {
+    list: (conductorId) => ipcRenderer.invoke('skills:list', conductorId),
+    get: (scope, conductorId, id) => ipcRenderer.invoke('skills:get', scope, conductorId, id),
+    save: (payload) => ipcRenderer.invoke('skills:save', payload),
+    remove: (scope, conductorId, id) => ipcRenderer.invoke('skills:remove', scope, conductorId, id),
+    toggle: (scope, conductorId, id, enabled) => ipcRenderer.invoke('skills:toggle', scope, conductorId, id, enabled),
+    onUpdate: (cb) => on('skills:update', cb),
   },
   llm: {
     settings: () => ipcRenderer.invoke('llm:settings'),
