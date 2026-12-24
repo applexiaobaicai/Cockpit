@@ -5,6 +5,7 @@ description: 何时用/不用设计模式与使用阈值；按模式实现会损
 enabled: true
 order: 70
 tags: ["core", "design-pattern", "architecture"]
+appliesTo: code,design
 ---
 
 # 设计模式铁律
@@ -21,8 +22,8 @@ tags: ["core", "design-pattern", "architecture"]
   - B 以实际效果优先 → 偏离模式，并记录偏离原因
   - C 折中方案（如适用）
 - 确认通道（本项目真实存在）：
-  - 主 Agent（Conductor）：直接在回复里输出「冲突描述 + A/B/C 选项」，结束本轮等用户下一条消息答复（控制台对话即通道，无专用提问工具）。
-  - 子 Agent：用 `POST /cockpit/callback`（JSON：`{"from":"<当前run id>","target":"parent","summary":"冲突描述 + A/B/C 选项"}`）回调给 `parent` 或 `conductor`，由主 Agent 向用户确认。
+  - 工作（Conductor）：直接在回复里输出「冲突描述 + A/B/C 选项」，结束本轮等用户下一条消息答复（控制台对话即通道，无专用提问工具）。
+  - 任务：用 `POST /cockpit/callback`（JSON：`{"from":"<当前run id>","target":"parent","summary":"冲突描述 + A/B/C 选项"}`）回调给 `parent` 或 `conductor`，由工作向用户确认。
   - 当时两者皆不可用时：在输出中明确写出「冲突描述 + A/B 选项」，等用户答复后再继续。
 - 未获用户答复前，不得继续该冲突处的实现；最终选 B/C 时在回复或注释中写明「偏离模式 X 的原因」。
 
