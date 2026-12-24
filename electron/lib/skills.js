@@ -5,8 +5,8 @@ const path = require('path');
  * Skills 机制
  *
  * 存储布局：
- * - 核心 skills：<coreDir>/<id>/SKILL.md（随 Git 版本化，所有主 Agent 与子 Agent 共享）
- * - 主 Agent 私有 skills：<conductorDir>/skills/<id>/SKILL.md（仅当前主 Agent 可见）
+ * - 核心 skills：<coreDir>/<id>/SKILL.md（随 Git 版本化，所有工作与任务共享）
+ * - 工作私有 skills：<conductorDir>/skills/<id>/SKILL.md（仅当前工作可见）
  *
  * SKILL.md 格式：YAML-ish frontmatter + Markdown 正文
  * ---
@@ -16,6 +16,7 @@ const path = require('path');
  * enabled: true
  * order: 100
  * tags: [a, b]
+ * appliesTo: all          # 可选：适用范围（省略/all=全部任务；或逗号分隔 code,design）
  * ---
  * 正文（注入给模型的内容）
  *
@@ -159,13 +160,28 @@ function parseSkill(raw, dirId) {
   let tags = [];
   if (Array.isArray(fields.tags)) tags = fields.tags.map((x) => String(x).trim()).filter(Boolean);
   else if (fields.tags !== undefined) tags = parseTagsVal(fields.tags);
+  // appliesTo（可选）：适用范围，'all'（默认）或逗号分隔类型集合（如 code,design）
+  const appliesTo = normalizeAppliesTo(fields.appliesto);
   const content = body.replace(/^\r?\n+/, '').replace(/\s+$/, '');
-  return { skill: { id: dirId, name, description, enabled, order, tags, content }, warn, hasFm };
+  return { skill: { id: dirId, name, description, enabled, order, tags, appliesTo, content }, warn, hasFm };
+}
+
+// appliesTo 归一化：省略 / 空 / all / * → 'all'；否则小写、去重、逗号连接的集合（如 'code,design'）
+function normalizeAppliesTo(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return 'all';
+  const parts = s
+    .split(/[,，\s]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  if (!parts.length || parts.includes('all') || parts.includes('*')) return 'all';
+  return [...new Set(parts)].join(',');
 }
 
 function serializeSkill(skill) {
   const tags = Array.isArray(skill.tags) ? skill.tags : [];
-  return [
+  const appliesTo = normalizeAppliesTo(skill.appliesTo);
+  const lines = [
     '---',
     `id: ${skill.id}`,
     `name: ${skill.name}`,
@@ -173,10 +189,11 @@ function serializeSkill(skill) {
     `enabled: ${skill.enabled ? 'true' : 'false'}`,
     `order: ${skill.order}`,
     `tags: [${tags.map((t) => JSON.stringify(String(t))).join(', ')}]`,
-    '---',
-    '',
-    skill.content || '',
-  ].join('\n');
+  ];
+  // 仅在非 'all' 时写出 appliesTo，保持既有 skill 文件内容不变（avoid 无意义改写）
+  if (appliesTo !== 'all') lines.push(`appliesTo: ${appliesTo}`);
+  lines.push('---', '', skill.content || '');
+  return lines.join('\n');
 }
 
 function cmpSkill(a, b) {
@@ -229,6 +246,117 @@ function readSkillsDir(dir, scope, out, warn) {
   }
 }
 
+// ===== 任务类型分类器（纯函数、无 IO） =====
+// appliesTo 语义：'all'（默认，所有任务注入）或逗号分隔类型集合（如 'code,design'）；
+// 类型：code=编程/实现类任务，design=设计/架构类任务。
+// 判定顺序（固定）：
+//   a. 显式覆盖优先：title/prompt 中出现稳定标注
+//      `【任务类型：X】`（全/半角冒号均可）或独占一行的 `Task-Type: X` / `appliesTo: X` / `任务类型: X`
+//      → 直接采用 X 作为任务类型（code/编程/代码/开发 → code；design/设计/架构 → design；
+//        doc/文档/只读/盘点/none/无 → 非编程非设计；all/全部 → code+design）；
+//   b. 强正信号：命中编程/设计动作关键词（实现、修复、重构、新增…函数/接口/组件/页面、报错、单测、
+//      selftest、脚本、schema、迁移、编译、构建、API、bug、性能、数据结构、架构、模块拆分…）→ 注入；
+//   c. 强负信号且无强正信号：只读盘点、调研、核对、报告、总结、文案、翻译、文档整理、存档、提交、推送、
+//      回调核对… → 不注入；
+//   d. 都不命中（不确定）→ 保守默认：注入（宁多勿漏，避免真编程任务被误杀）。
+// 只看 title + prompt 前 TASK_TEXT_LIMIT 字符；大小写不敏感；中英文关键词都覆盖。
+const TASK_TEXT_LIMIT = 3000;
+
+const TASK_TYPE_WORDS = {
+  code: ['code', 'coding', 'programming', 'develop', '编程', '代码', '开发', '编码'],
+  design: ['design', 'architecture', 'arch', '设计', '架构', '方案'],
+  all: ['all', '*', '全部', '任意', 'both'],
+  none: ['none', 'doc', 'docs', 'document', 'readonly', 'read-only', 'no', '文档', '只读', '盘点', '报告', '总结', '无'],
+};
+
+const TASK_POSITIVE_CODE = [
+  /实现/, /修复/, /重构/, /重写/, /改写/, /编写/, /编码/, /写代码/, /改代码/, /修改代码/, /落地/,
+  /新增.{0,6}(函数|方法|接口|组件|页面|字段|文件|模块|路由|表|类)/i,
+  /(加|添加|补充).{0,4}(函数|方法|接口|组件|页面|字段|配置项|路由)/,
+  /报错|异常|崩溃|\bbug\b/i,
+  /单测|单元测试|selftest|集成测试|回归测试/i,
+  /脚本/, /schema|迁移|migrat/i, /编译|构建|打包|\bbuild\b/i,
+  /(调用|接入|新增|修改|迁移|联调|实现).{0,6}\bapi\b|\bapi\b.{0,6}(接入|实现|调用|改造)/i,
+  /性能(优化|问题|瓶颈|调优)/, /数据结构/, /模块拆分|拆分模块/, /落盘|写入文件|写入磁盘|数据库|落库/,
+  /\belectron\b|\bnode\b|typescript|javascript|python|\bsql\b|\bvue\b|\breact\b/i,
+];
+
+const TASK_POSITIVE_DESIGN = [
+  /架构(设计|调整|重构|改造|方案)/, /(设计|重构).{0,2}(模式|方案|架构)/,
+  /(页面|交互|界面|\bui\b|组件|接口|表结构|数据结构|目录结构|系统|模块|方案)设计/i,
+  /原型|线框图|布局设计/, /模块拆分|拆分模块/, /重构/,
+];
+
+const TASK_NEGATIVE = [
+  /只读/, /盘点/, /调研/, /核对/, /报告/, /总结/, /文案/, /翻译/, /文档整理|整理文档/,
+  /存档|归档/, /提交|推送|\bpush\b/i, /回调核对/, /梳理/, /清单/, /说明/, /概览|综述/, /验收/,
+];
+
+function parseTaskTypesLabel(label) {
+  const s = String(label || '').trim().toLowerCase();
+  if (!s) return null;
+  const types = new Set();
+  let sawNone = false;
+  for (const [type, words] of Object.entries(TASK_TYPE_WORDS)) {
+    if (!words.some((w) => s.includes(w))) continue;
+    if (type === 'all') {
+      types.add('code');
+      types.add('design');
+    } else if (type === 'none') sawNone = true;
+    else types.add(type);
+  }
+  if (types.size) return [...types];
+  if (sawNone) return [];
+  return null; // 标注内容不认识 → 当作没标注，继续走 b/c/d
+}
+
+function explicitTaskTypes(text) {
+  const m1 = /【\s*任务类型\s*[:：]\s*([^】]{1,40})】/.exec(text);
+  if (m1) {
+    const r = parseTaskTypesLabel(m1[1]);
+    if (r) return r;
+  }
+  const m2 = /(?:^|\n)\s*(?:task-type|tasktype|appliesto|任务类型)\s*[:：]\s*([^\n]{1,40})/i.exec(text);
+  if (m2) {
+    const r = parseTaskTypesLabel(m2[1]);
+    if (r) return r;
+  }
+  return null;
+}
+
+// 去掉被否定的动作短语（如「不要修改代码」「禁止改动」「无需实现」），避免它们被当成编程正信号
+function stripNegatedActions(text) {
+  return String(text || '').replace(
+    /(不要|不得|禁止|不许|勿|无需|不需要|不必|不)\s*(修改|改动|改|实现|新增|删除|编写|写入|落地|重构|修复|编码)[^\n，。；,.;]{0,16}/g,
+    ' ',
+  );
+}
+
+// 返回 { types: ['code'|'design'...], reason: 'explicit'|'positive'|'negative'|'default-uncertain', uncertain? }
+function classifyTaskType(taskContext) {
+  const c = taskContext && typeof taskContext === 'object' ? taskContext : {};
+  const raw = (String(c.title || '') + '\n' + String(c.prompt || '')).slice(0, TASK_TEXT_LIMIT);
+  const explicit = explicitTaskTypes(raw);
+  if (explicit) return { types: explicit, reason: 'explicit' };
+  const rawPos = stripNegatedActions(raw);
+  const pos = [];
+  if (TASK_POSITIVE_CODE.some((re) => re.test(rawPos))) pos.push('code');
+  if (TASK_POSITIVE_DESIGN.some((re) => re.test(rawPos))) pos.push('design');
+  if (pos.length) return { types: pos, reason: 'positive' };
+  if (TASK_NEGATIVE.some((re) => re.test(raw))) return { types: [], reason: 'negative' };
+  return { types: ['code', 'design'], reason: 'default-uncertain', uncertain: true };
+}
+
+// 按 applyTo 判断该 skill 是否应注入给此任务（纯函数）
+function skillMatchesTask(appliesTo, taskContext) {
+  const norm = normalizeAppliesTo(appliesTo);
+  if (norm === 'all') return true;
+  const set = new Set(norm.split(','));
+  const cls = classifyTaskType(taskContext);
+  if (cls.uncertain) return true; // d. 不确定 → 保守默认注入
+  return cls.types.some((t) => set.has(t));
+}
+
 function createSkills(options = {}) {
   const coreRoot = options.coreDir || '';
   const resolver =
@@ -254,9 +382,9 @@ function createSkills(options = {}) {
       return coreRoot;
     }
     if (scope === 'private') {
-      if (!resolver) throw new Error('未配置主 Agent 私有 skills 目录');
+      if (!resolver) throw new Error('未配置工作私有 skills 目录');
       const cid = String(conductorId || '');
-      if (!validConductorId(cid)) throw new Error('非法的主 Agent ID：' + cid);
+      if (!validConductorId(cid)) throw new Error('非法的工作 ID：' + cid);
       return resolver(cid);
     }
     throw new Error('未知 scope：' + String(scope));
@@ -270,7 +398,7 @@ function createSkills(options = {}) {
     else warn.push('core: 未配置核心 skills 目录');
     const cid = conductorId !== undefined && conductorId !== null ? String(conductorId).trim() : '';
     if (cid) {
-      if (!validConductorId(cid)) warn.push('private: 非法的主 Agent ID');
+      if (!validConductorId(cid)) warn.push('private: 非法的工作 ID');
       else if (resolver) readSkillsDir(resolver(cid), 'private', priv, warn);
     }
     core.sort(cmpSkill);
@@ -344,7 +472,22 @@ function createSkills(options = {}) {
     if (Array.isArray(skill.tags)) tags = skill.tags.map((x) => String(x).trim()).filter(Boolean);
     else if (typeof skill.tags === 'string') tags = parseTagsVal(skill.tags);
     const content = String(skill.content ?? '');
-    const normalized = { id, name, description, enabled, order, tags, content };
+    // appliesTo：控制台表单（SkillsCenter）不带该字段 → 保存时从磁盘旧文件继承，避免静默丢字段；
+    // 显式传 'all' 可清空回默认（省略 / 空串 视为未传 → 继承）
+    let appliesToRaw = skill.appliesTo;
+    if (appliesToRaw === undefined || appliesToRaw === null || appliesToRaw === '') {
+      try {
+        const prevFile = path.join(dir, oldId && oldId !== id ? oldId : id, SKILL_FILE);
+        if (fs.existsSync(prevFile)) {
+          const prev = parseSkill(fs.readFileSync(prevFile, 'utf8'), oldId && oldId !== id ? oldId : id);
+          if (prev && prev.skill && prev.skill.appliesTo) appliesToRaw = prev.skill.appliesTo;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const appliesTo = normalizeAppliesTo(appliesToRaw);
+    const normalized = { id, name, description, enabled, order, tags, appliesTo, content };
     atomicWrite(path.join(dir, id, SKILL_FILE), serializeSkill(normalized));
     if (oldId && oldId !== id) {
       try {
@@ -408,6 +551,11 @@ function createSkills(options = {}) {
       }
     }
     items = items.filter((s) => s && s.enabled).sort(cmpSkill);
+    // 下级任务 + 有 taskContext 时按 appliesTo 过滤（design-patterns 只在编程/设计任务注入）；
+    // 不带 taskContext 或非 forSubagent（工作自身 brief / AGENTS.md）保持原样全量注入
+    if (forSubagent && opts.taskContext) {
+      items = items.filter((s) => skillMatchesTask(s.appliesTo, opts.taskContext));
+    }
     if (!items.length) return '';
     const parts = [];
     let total = 0;
@@ -465,6 +613,10 @@ module.exports = {
   current,
   MAX_SKILL_BODY_CHARS,
   MAX_PROMPT_CHARS,
+  // 任务类型分类器（纯函数，供 selftest 与外部复用）
+  classifyTaskType,
+  skillMatchesTask,
+  normalizeAppliesTo,
   list: (conductorId) => (instance ? instance.list(conductorId) : { core: [], private: [], warn: ['skills 尚未初始化'] }),
   get: (scope, conductorId, id) => (instance ? instance.get(scope, conductorId, id) : null),
   save: (payload) => {
