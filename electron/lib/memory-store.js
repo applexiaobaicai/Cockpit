@@ -583,6 +583,123 @@ class MemoryStore {
     return rec;
   }
 
+  // ---- 索引查询（M3a：只读，不写盘、不改状态、不写 hits.jsonl）----
+
+  /**
+   * 只读索引查询。
+   * query = {
+   *   taskId?: string,                  // byTaskId（runId / taskId / frag id）
+   *   entity?: string,                  // byEntity（entities.runIds|files|symbols|sessions，也匹配 keywords）
+   *   session?: string,                 // entities.sessions（ses_xxx）
+   *   tag?: string | keyword?: string,  // byKeyword（碎片 keywords）
+   *   project?: string,                 // byProject
+   *   level?: number,                   // 最低等级（stats.level >= level）
+   *   since?: number|string, until?: number|string, // 时间窗口（stats.lastHitAt ?? stats.updatedAt，ms 或可解析时间串）
+   *   text?: string,                    // 可选：用 cueMatchScore 打分（score 字段，0 分剔除）
+   *   limit?: number,                   // 默认 20，上限 200
+   * }
+   * 返回 { fragments: [{ id, taskId, title, project, level, hitCount, lastHitAt, updatedAt, score? }], total, by }
+   * index.json 缺失/损坏/与碎片不一致时退回扫描内存中的 fragments（纯内存，不写 index.json），不抛错。
+   */
+  queryIndex(query) {
+    const o = query && typeof query === 'object' ? query : {};
+    const S = (v) => (v == null ? '' : String(v).trim());
+    const N = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+    const when = (v) => {
+      if (v == null || v === '') return null;
+      const n = Number(v);
+      if (Number.isFinite(n)) return n;
+      const t = Date.parse(String(v));
+      return Number.isFinite(t) ? t : null;
+    };
+    const taskId = S(o.taskId != null ? o.taskId : o.task);
+    const entity = S(o.entity);
+    const session = S(o.session);
+    const tag = S(o.tag != null ? o.tag : o.keyword);
+    const project = S(o.project);
+    const text = S(o.text != null ? o.text : o.query);
+    const minLevel = o.level != null && Number.isFinite(Number(o.level)) ? Math.round(Number(o.level)) : null;
+    const since = when(o.since);
+    const until = when(o.until);
+    const limit = Math.max(1, Math.min(200, Math.floor(N(o.limit, 20))));
+    try {
+      let by = 'index';
+      let idx = this.index;
+      if (!isValidIndex(idx) || (typeof this._indexMatchesFragments === 'function' && !this._indexMatchesFragments(idx))) {
+        by = 'scan';
+        idx = null;
+      }
+      // 用索引先缩小候选（任一索引维度无命中即空）；索引异常一律退回全量扫描
+      let cand = null;
+      if (idx) {
+        const asArr = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
+        const lower = (m, key) => {
+          if (!m) return undefined;
+          if (Object.prototype.hasOwnProperty.call(m, key)) return m[key];
+          const k = key.toLowerCase();
+          for (const kk of Object.keys(m)) if (kk.toLowerCase() === k) return m[kk];
+          return undefined;
+        };
+        const dims = [];
+        if (taskId) dims.push(asArr(idx.byTaskId[taskId] || idx.byTaskId[taskId.replace(/^frag_/, '')] || idx.byTaskId[`frag_${taskId}`]));
+        if (project) dims.push(asArr(lower(idx.byProject, project)));
+        if (tag) dims.push(asArr(lower(idx.byKeyword, tag)));
+        if (entity) dims.push(asArr(lower(idx.byEntity, entity)));
+        if (session) dims.push(asArr(lower(idx.byEntity, session)));
+        if (dims.length) {
+          cand = new Set(dims[0].map(String));
+          for (let i = 1; i < dims.length; i++) {
+            const s = new Set(dims[i].map(String));
+            cand = new Set([...cand].filter((x) => s.has(x)));
+          }
+          if (!cand.size) return { fragments: [], total: 0, by };
+        }
+      }
+      const eqi = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+      const inc = (arr, key) => Array.isArray(arr) && arr.some((x) => eqi(x, key));
+      const matched = [];
+      for (const frag of this.fragments.values()) {
+        if (cand && !cand.has(frag.id)) continue;
+        const st = frag.stats || {};
+        const ent = frag.entities || {};
+        if (taskId && !(eqi(frag.taskId, taskId) || eqi(frag.id, taskId) || eqi(frag.id, `frag_${taskId}`))) continue;
+        if (project && !eqi(frag.project, project)) continue;
+        if (tag && !inc(frag.keywords, tag) && !inc(frag.tags, tag)) continue;
+        if (entity && !(inc(ent.runIds, entity) || inc(ent.files, entity) || inc(ent.symbols, entity) || inc(ent.sessions, entity) || inc(frag.keywords, entity))) continue;
+        if (session && !inc(ent.sessions, session)) continue;
+        if (minLevel != null && num(st.level, 1) < minLevel) continue;
+        const t = num(st.lastHitAt != null ? st.lastHitAt : st.updatedAt, 0);
+        if (since != null && t < since) continue;
+        if (until != null && t > until) continue;
+        let score;
+        if (text) {
+          score = round(cueMatchScore(frag, text, this.opts.matchWeights), 6);
+          if (!(score > 0)) continue;
+        }
+        matched.push({ frag, score, t });
+      }
+      matched.sort((a, b) => (text ? (b.score - a.score) || (b.t - a.t) : b.t - a.t) || String(a.frag.id).localeCompare(String(b.frag.id)));
+      const fragments = matched.slice(0, limit).map(({ frag, score }) => {
+        const st = frag.stats || {};
+        const row = {
+          id: frag.id,
+          taskId: frag.taskId,
+          title: frag.title || '',
+          project: frag.project || '',
+          level: num(st.level, 1),
+          hitCount: num(st.hitCount, 0),
+          lastHitAt: st.lastHitAt != null ? st.lastHitAt : null,
+          updatedAt: num(st.updatedAt, 0),
+        };
+        if (text) row.score = score;
+        return row;
+      });
+      return { fragments, total: matched.length, by };
+    } catch {
+      return { fragments: [], total: 0, by: 'scan' };
+    }
+  }
+
   // ---- 检索 / 激活 / 强调 ----
 
   /**

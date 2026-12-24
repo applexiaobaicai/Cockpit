@@ -1446,6 +1446,9 @@ Base: ${base}
 - 也可以用 bash curl：POST ${u('/cockpit/show-image')}，JSON 参数同上。
 - 图片会直接显示在对话流中；展示后无需在回复里重复写出路径或链接。
 
+## 记忆（recall_memory）
+- 需要找回“之前任务被折叠掉的细节（约束/决策/文件/未决问题）”时，可调用 recall_memory（只读；只查本主 Agent 自己的记忆碎片；也可传 limit/budget）；能在当前上下文直接回答、或只是想看运行状态/日志时不要调用（用 list_runs / get_run_log），也不要指望用它查到其他主 Agent 的记忆（跨主 Agent 一律不可见）。
+
 ## 富文本与图表输出（控制台已支持，直接按格式写即可渲染）
 控制台会把回复按 Markdown 富文本渲染，以下格式可直接呈现给用户，不要只说“我画了图”：
 - **Markdown**：标题、列表、表格、粗体、删除线、链接、任务列表、代码块；数学公式用 $...$ 或 $$...$$。
@@ -1825,6 +1828,7 @@ Base: ${base}
       { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
       { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
       { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
+      { type: "function", function: { name: "recall_memory", description: "检索本主 Agent 自己的记忆碎片（只读；只查当前主 Agent，跨主 Agent 不可见），返回摘要块（≤6000 字符、最多 3 个碎片）。用于：用户提到的历史任务细节已被折叠/不在上下文里时，找回当时的约束、决策、文件、未决问题。", parameters: { type: "object", properties: { query: { type: "string", description: "用户/任务关键词：标题、关键词、项目路径或 runId" }, limit: { type: "number", description: "（可选）最多返回碎片数，默认 3，上限 3" }, budget: { type: "number", description: "（可选）返回块字符预算，默认 6000，上限 6000" } }, required: ["query"] } } },
     ];
   }
 
@@ -1947,6 +1951,15 @@ Base: ${base}
         return await this.ingestTask(args.input || "");
       case "show_image":
         return this.showImage({ path: args.path, url: args.url, caption: args.caption, src: args.src }, conductor);
+      case "recall_memory": {
+        // M3a：只读检索当前主 Agent（cid）自己的记忆碎片；降级时不抛错
+        const mem = this.memoryFor(cid);
+        if (!mem || typeof mem.recall !== "function") return "记忆层不可用（已降级）：本次未检索。";
+        const rm = mem.recall({ query: args && args.query != null ? args.query : (args && args.text), limit: args && args.limit, budget: args && args.budget });
+        if (mem.broken) return "记忆层不可用（已降级）：本次未检索。";
+        const txt = rm && rm.block ? rm.block : `没有命中与「${String((args && args.query) || '').slice(0, 60)}」相关的任务记忆碎片（只查本主 Agent 自己的记忆）。`;
+        return String(txt).slice(0, 6000);
+      }
       default:
         return { error: "未知工具 " + name };
     }

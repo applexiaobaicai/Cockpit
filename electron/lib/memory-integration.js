@@ -361,6 +361,44 @@ class MemoryIntegration {
       return '';
     }
   }
+
+  /**
+   * 只读检索（recall_memory 工具用）：按 query/text 在本主 Agent 自己的碎片里找，
+   * 返回与 T2 一致的“任务记忆激活”块 + 命中碎片 id。
+   * - 隔离：只查 this.conductorDir / this.conductorId 的碎片，忽略入参里任何 conductorId/conductorDir；
+   * - 只读：不调 store.activate / retrieveCues（不写 hits.jsonl、不改 hitCount/等级/去重状态），不写历史；
+   * - 预算：block ≤ 6000 字符、碎片 ≤ 3（与 T2 一致）。
+   * opts: { query | text, limit?, budget? } -> { block, ids, count }
+   */
+  recall(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const empty = { block: '', ids: [], count: 0 };
+    const store = this._store();
+    if (!store) return empty;
+    try {
+      const text = String(o.query != null ? o.query : (o.text != null ? o.text : '')).trim();
+      if (!text) return empty;
+      const cap = this._maxFragments();
+      const wantLimit = Number(o.limit);
+      const limit = Math.max(1, Math.min(cap, Number.isFinite(wantLimit) && wantLimit > 0 ? Math.floor(wantLimit) : cap));
+      const wantBudget = Number(o.budget);
+      const budget = Math.max(0, Math.min(ACTIVATION_BUDGET_CHARS, Number.isFinite(wantBudget) && wantBudget > 0 ? Math.floor(wantBudget) : this._budgetChars()));
+      if (budget <= 0) return empty;
+      // 只读索引查询：text 走 cueMatchScore 打分；不写盘、不写 hits、不触发 activate 去重
+      const res = store.queryIndex({ text, limit });
+      const rows = (res && Array.isArray(res.fragments) ? res.fragments : []).filter((f) => f && f.id && (f.score == null || f.score > 0)).slice(0, limit);
+      if (!rows.length) return empty;
+      const ids = rows.map((f) => String(f.id));
+      const block = store.buildActivationBlock(
+        ids.map((id) => ({ fragmentId: id, cue: text.slice(0, 60), reason: 'recall_memory' })),
+        { budgetChars: budget },
+      ) || '';
+      return { block: String(block).slice(0, budget), ids, count: ids.length };
+    } catch (e) {
+      this._fail('recall', e);
+      return empty;
+    }
+  }
 }
 
 /** 每个 orchestrator 一个：按 conductorId 缓存 MemoryIntegration（LRU 上限 STORE_CACHE_MAX） */
