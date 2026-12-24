@@ -45,9 +45,9 @@
   <rect width="1600" height="1120" fill="url(#glowBg)"/>
 
   <text x="64" y="52" class="title">座舱 · 任务关系抽象设计</text>
-  <text x="64" y="80" class="subtitle">主 Agent 是唯一根；任务节点可递归唤起子任务；子任务回调可投递给父任务、其他子任务或主 Agent</text>
+  <text x="64" y="80" class="subtitle">工作是唯一根；任务节点可递归唤起下级任务；下级任务回调可投递给父任务、其他下级任务或工作</text>
   <rect x="1190" y="34" width="346" height="36" rx="18" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.65"/>
-  <text x="1363" y="57" text-anchor="middle" font-size="13" font-weight="600" fill="#ffd28a">INVARIANT · 全局仅 1 个主 Agent</text>
+  <text x="1363" y="57" text-anchor="middle" font-size="13" font-weight="600" fill="#ffd28a">INVARIANT · 全局仅 1 个工作</text>
 
   <!-- Network boundary -->
   <rect x="36" y="100" width="1528" height="872" rx="24" fill="none" stroke="#263244" stroke-dasharray="8 6" stroke-opacity="0.8"/>
@@ -57,7 +57,7 @@
   <rect x="540" y="140" width="520" height="118" rx="18" fill="url(#gradMain)" stroke="#f0b35a" stroke-width="2.2" filter="url(#softGlow)"/>
   <circle cx="590" cy="198" r="21" fill="#f0b35a" fill-opacity="0.14" stroke="#f0b35a" stroke-opacity="0.8"/>
   <text x="590" y="205" text-anchor="middle" font-size="18" font-weight="700" fill="#ffd695">M</text>
-  <text x="626" y="190" font-size="21" font-weight="700" fill="#ffd695">主 Agent（唯一根）</text>
+  <text x="626" y="190" font-size="21" font-weight="700" fill="#ffd695">工作（唯一根）</text>
   <text x="626" y="212" font-size="12" fill="#cbd5e1">全局规划 · 发起顶层任务 · 接收汇总回调 · 决定后续派发 · 最终收敛</text>
   <g font-size="11" fill="#cbd5e1" text-anchor="middle">
     <rect x="626" y="224" width="104" height="23" rx="11.5" fill="#1c2433" stroke="#334155"/>
@@ -86,7 +86,7 @@
   <line x1="900" y1="288" x2="900" y2="262" stroke="#f0b35a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrowAmber)"/>
   <circle cx="900" cy="288" r="4" fill="#f0b35a"/>
   <rect x="1010" y="264" width="176" height="22" rx="11" fill="#2a2113" stroke="#7a5a24"/>
-  <text x="1098" y="279" text-anchor="middle" font-size="11" font-weight="600" fill="#f0b35a">汇总回调 → 主 Agent</text>
+  <text x="1098" y="279" text-anchor="middle" font-size="11" font-weight="600" fill="#f0b35a">汇总回调 → 工作</text>
 
   <!-- Dispatch edges: recursive -->
   <g fill="none" stroke="#5cc8f5" stroke-width="2" stroke-opacity="0.9">
@@ -114,94 +114,94 @@
   <!-- Cross-task callback: A1 -> B1 (routed below cards) -->
   <path d="M350 652 C380 750 520 760 640 760 L800 760 C900 760 940 742 940 696" fill="none" stroke="#c4b5fd" stroke-width="2" stroke-dasharray="2 5" marker-end="url(#arrowPurple)"/>
   <rect x="520" y="748" width="284" height="26" rx="13" fill="#1b1730" stroke="#4a3f7a"/>
-  <text x="662" y="765" text-anchor="middle" font-size="11.5" font-weight="600" fill="#c4b5fd">跨任务回调 → 投递给另一个子任务</text>
+  <text x="662" y="765" text-anchor="middle" font-size="11.5" font-weight="600" fill="#c4b5fd">跨任务回调 → 投递给另一个下级任务</text>
 
   <!-- Task card: A -->
   <rect x="150" y="322" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="168" y="354" class="card-title">子任务 A</text>
+  <text x="168" y="354" class="card-title">下级任务 A</text>
   <rect x="332" y="336" width="80" height="22" rx="11" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.45"/>
   <text x="372" y="351" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">中间任务</text>
   <line x1="168" y1="368" x2="412" y2="368" stroke="#223044"/>
-  <text x="168" y="392" class="label">可唤起<tspan dx="10" class="val">下级子任务（可递归）</tspan></text>
-  <text x="168" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="168" y="392" class="label">可唤起<tspan dx="10" class="val">下级下级任务（可递归）</tspan></text>
+  <text x="168" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="168" y="434" font-size="10.5" fill="#7b8aa0">接收回调后可继续派发后续任务</text>
 
   <!-- Task card: B -->
   <rect x="660" y="322" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="678" y="354" class="card-title">子任务 B</text>
+  <text x="678" y="354" class="card-title">下级任务 B</text>
   <rect x="842" y="336" width="80" height="22" rx="11" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.45"/>
   <text x="882" y="351" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">中间任务</text>
   <line x1="678" y1="368" x2="922" y2="368" stroke="#223044"/>
-  <text x="678" y="392" class="label">可唤起<tspan dx="10" class="val">下级子任务（可递归）</tspan></text>
-  <text x="678" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="678" y="392" class="label">可唤起<tspan dx="10" class="val">下级下级任务（可递归）</tspan></text>
+  <text x="678" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="678" y="434" font-size="10.5" fill="#7b8aa0">接收回调后可继续派发后续任务</text>
 
   <!-- Task card: C -->
   <rect x="1170" y="322" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="1188" y="354" class="card-title">子任务 C</text>
+  <text x="1188" y="354" class="card-title">下级任务 C</text>
   <rect x="1352" y="336" width="80" height="22" rx="11" fill="#64748b" fill-opacity="0.16" stroke="#64748b" stroke-opacity="0.55"/>
-  <text x="1392" y="351" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶子任务</text>
+  <text x="1392" y="351" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶下级任务</text>
   <line x1="1188" y1="368" x2="1432" y2="368" stroke="#223044"/>
   <text x="1188" y="392" class="label">可唤起<tspan dx="10" class="val">—（不再派生下级）</tspan></text>
-  <text x="1188" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="1188" y="414" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="1188" y="434" font-size="10.5" fill="#7b8aa0">完成后触发回调，可再次唤醒目标任务</text>
 
   <!-- Level 2 card: A1 -->
   <rect x="70" y="566" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="88" y="598" class="card-title">子任务 A1</text>
+  <text x="88" y="598" class="card-title">下级任务 A1</text>
   <rect x="252" y="580" width="80" height="22" rx="11" fill="#38bdf8" fill-opacity="0.12" stroke="#38bdf8" stroke-opacity="0.45"/>
   <text x="292" y="595" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">中间任务</text>
   <line x1="88" y1="612" x2="332" y2="612" stroke="#223044"/>
-  <text x="88" y="636" class="label">可唤起<tspan dx="10" class="val">下级子任务（可递归）</tspan></text>
-  <text x="88" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="88" y="636" class="label">可唤起<tspan dx="10" class="val">下级下级任务（可递归）</tspan></text>
+  <text x="88" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="88" y="678" font-size="10.5" fill="#7b8aa0">被 A 唤起，也可回调其他任务</text>
 
   <!-- Level 2 card: A2 -->
   <rect x="370" y="566" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="388" y="598" class="card-title">子任务 A2</text>
+  <text x="388" y="598" class="card-title">下级任务 A2</text>
   <rect x="552" y="580" width="80" height="22" rx="11" fill="#64748b" fill-opacity="0.16" stroke="#64748b" stroke-opacity="0.55"/>
-  <text x="592" y="595" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶子任务</text>
+  <text x="592" y="595" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶下级任务</text>
   <line x1="388" y1="612" x2="632" y2="612" stroke="#223044"/>
   <text x="388" y="636" class="label">可唤起<tspan dx="10" class="val">—（不再派生下级）</tspan></text>
-  <text x="388" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="388" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="388" y="678" font-size="10.5" fill="#7b8aa0">完成后可回调父任务 A</text>
 
   <!-- Level 2 card: B1 -->
   <rect x="800" y="566" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="818" y="598" class="card-title">子任务 B1</text>
+  <text x="818" y="598" class="card-title">下级任务 B1</text>
   <rect x="982" y="580" width="80" height="22" rx="11" fill="#64748b" fill-opacity="0.16" stroke="#64748b" stroke-opacity="0.55"/>
-  <text x="1022" y="595" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶子任务</text>
+  <text x="1022" y="595" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶下级任务</text>
   <line x1="818" y1="612" x2="1062" y2="612" stroke="#223044"/>
   <text x="818" y="636" class="label">可唤起<tspan dx="10" class="val">—（不再派生下级）</tspan></text>
-  <text x="818" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
-  <text x="818" y="678" font-size="10.5" fill="#7b8aa0">可接收来自其他子任务的回调</text>
+  <text x="818" y="658" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
+  <text x="818" y="678" font-size="10.5" fill="#7b8aa0">可接收来自其他下级任务的回调</text>
 
   <!-- Level 3 card: A1.1 -->
   <rect x="70" y="806" width="280" height="124" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="88" y="838" class="card-title">子任务 A1.1</text>
+  <text x="88" y="838" class="card-title">下级任务 A1.1</text>
   <rect x="252" y="820" width="80" height="22" rx="11" fill="#64748b" fill-opacity="0.16" stroke="#64748b" stroke-opacity="0.55"/>
-  <text x="292" y="835" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶子任务</text>
+  <text x="292" y="835" text-anchor="middle" font-size="10.5" font-weight="600" fill="#cbd5e1">叶下级任务</text>
   <line x1="88" y1="852" x2="332" y2="852" stroke="#223044"/>
   <text x="88" y="876" class="label">可唤起<tspan dx="10" class="val">—（不再派生下级）</tspan></text>
-  <text x="88" y="898" class="label">回调可发往<tspan dx="8" class="val">父任务 / 主 Agent / 其他子任务</tspan></text>
+  <text x="88" y="898" class="label">回调可发往<tspan dx="8" class="val">父任务 / 工作 / 其他下级任务</tspan></text>
   <text x="88" y="918" font-size="10.5" fill="#7b8aa0">被 A1 唤起，回调可回到 A1</text>
 
   <!-- Note -->
-  <text x="800" y="966" text-anchor="middle" class="note">✕ 子任务可再唤起子任务 · 回调目标不限于唤起者：可回主 Agent、父任务或任意相关子任务 · 主 Agent 始终是唯一网络根</text>
+  <text x="800" y="966" text-anchor="middle" class="note">✕ 下级任务可再唤起下级任务 · 回调目标不限于唤起者：可回工作、父任务或任意相关下级任务 · 工作始终是唯一网络根</text>
 
   <!-- Legend -->
   <rect x="60" y="1004" width="430" height="56" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="80" y1="1032" x2="118" y2="1032" stroke="#5cc8f5" stroke-width="2" marker-end="url(#arrowBlue)"/>
   <text x="132" y="1026" class="legend" font-weight="600" fill="#7dd3fc">唤起 / 派发关系</text>
-  <text x="132" y="1044" font-size="11" fill="#8b97ab">父任务 → 子任务（可递归派生，形成任务树 / DAG）</text>
+  <text x="132" y="1044" font-size="11" fill="#8b97ab">父任务→ 下级任务（可递归派生，形成任务树 / DAG）</text>
 
   <rect x="508" y="1004" width="430" height="56" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="528" y1="1032" x2="566" y2="1032" stroke="#f0b35a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrowAmber)"/>
   <text x="580" y="1026" class="legend" font-weight="600" fill="#f0b35a">回调 / 结果投递关系</text>
-  <text x="580" y="1044" font-size="11" fill="#8b97ab">子任务完成 → 父任务 / 主 Agent（触发核对、续派）</text>
+  <text x="580" y="1044" font-size="11" fill="#8b97ab">下级任务完成 → 父任务 / 工作（触发核对、续派）</text>
 
   <rect x="956" y="1004" width="584" height="56" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="976" y1="1032" x2="1014" y2="1032" stroke="#c4b5fd" stroke-width="2" stroke-dasharray="2 5" marker-end="url(#arrowPurple)"/>
   <text x="1028" y="1026" class="legend" font-weight="600" fill="#c4b5fd">跨任务回调关系</text>
-  <text x="1028" y="1044" font-size="11" fill="#8b97ab">子任务 → 另一个子任务（回调可唤醒 / 通知目标任务）</text>
+  <text x="1028" y="1044" font-size="11" fill="#8b97ab">下级任务→ 另一个下级任务（回调可唤醒 / 通知目标任务）</text>
 </svg>

@@ -41,9 +41,9 @@
   <rect width="1400" height="860" fill="url(#glowBg)"/>
 
   <text x="64" y="52" class="title">座舱 · 任务关系图</text>
-  <text x="64" y="78" class="subtitle">唯一主 Agent 负责派发与收敛；子任务是独立节点，任务之间没有直接连边</text>
+  <text x="64" y="78" class="subtitle">唯一工作负责派发与收敛；下级任务是独立节点，任务之间没有直接连边</text>
   <rect x="1124" y="34" width="212" height="34" rx="17" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.65"/>
-  <text x="1230" y="56" text-anchor="middle" font-size="12.5" font-weight="600" fill="#ffd28a">全局唯一主 Agent</text>
+  <text x="1230" y="56" text-anchor="middle" font-size="12.5" font-weight="600" fill="#ffd28a">全局唯一工作</text>
 
   <!-- User -->
   <rect x="590" y="104" width="220" height="52" rx="12" fill="#172033" stroke="#334155"/>
@@ -56,13 +56,13 @@
   <rect x="450" y="194" width="500" height="108" rx="16" fill="url(#gradMain)" stroke="#f0b35a" stroke-width="2.2" filter="url(#softGlow)"/>
   <circle cx="496" cy="248" r="21" fill="#f0b35a" fill-opacity="0.14" stroke="#f0b35a" stroke-opacity="0.8"/>
   <text x="496" y="255" text-anchor="middle" font-size="18" font-weight="700" fill="#ffd695">A</text>
-  <text x="532" y="238" font-size="21" font-weight="700" fill="#ffd695">主 Agent（唯一）</text>
+  <text x="532" y="238" font-size="21" font-weight="700" fill="#ffd695">工作（唯一）</text>
   <text x="532" y="260" font-size="12" fill="#cbd5e1">规划拆解 · 选择项目 / 工具 · 收到回调后核对 · 决定续派 · 最终总结</text>
   <g font-size="11" fill="#cbd5e1" text-anchor="middle">
     <rect x="532" y="272" width="76" height="22" rx="11" fill="#1c2433" stroke="#334155"/>
     <text x="570" y="287">拆任务</text>
     <rect x="616" y="272" width="76" height="22" rx="11" fill="#1c2433" stroke="#334155"/>
-    <text x="654" y="287">派子任务</text>
+    <text x="654" y="287">派下级任务</text>
     <rect x="700" y="272" width="76" height="22" rx="11" fill="#1c2433" stroke="#334155"/>
     <text x="738" y="287">收结果</text>
     <rect x="784" y="272" width="76" height="22" rx="11" fill="#1c2433" stroke="#334155"/>
@@ -79,7 +79,7 @@
     <path d="M620 352 C620 424 1150 418 1150 486" marker-end="url(#arrowBlue)"/>
   </g>
   <rect x="536" y="402" width="168" height="22" rx="11" fill="#10202b" stroke="#2b5f76"/>
-  <text x="620" y="417" text-anchor="middle" font-size="11" font-weight="600" fill="#7dd3fc">派发子任务（可并行）</text>
+  <text x="620" y="417" text-anchor="middle" font-size="11" font-weight="600" fill="#7dd3fc">派发下级任务（可并行）</text>
 
   <!-- Callback fan-in -->
   <g fill="none" stroke="#f0b35a" stroke-width="1.8" stroke-dasharray="7 5" stroke-opacity="0.9">
@@ -96,7 +96,7 @@
   <!-- Task cards -->
   <!-- A -->
   <rect x="60" y="490" width="260" height="196" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="78" y="522" class="card-title">子任务 A</text>
+  <text x="78" y="522" class="card-title">下级任务 A</text>
   <rect x="236" y="504" width="68" height="22" rx="11" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55"/>
   <text x="270" y="519" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">running</text>
   <line x1="78" y1="536" x2="302" y2="536" stroke="#223044"/>
@@ -105,11 +105,11 @@
   <text x="78" y="604" class="label">会话<tspan dx="10" class="val" fill="#c4b5fd">ses_d77c…（新建）</tspan></text>
   <text x="78" y="626" class="label">任务<tspan dx="10" class="val">依赖升级 / 安装验证</tspan></text>
   <rect x="78" y="644" width="224" height="24" rx="8" fill="#38bdf8" fill-opacity="0.06" stroke="#2a4a5e"/>
-  <text x="190" y="660" text-anchor="middle" font-size="10.5" fill="#9cc7db">完成后自动回调主 Agent</text>
+  <text x="190" y="660" text-anchor="middle" font-size="10.5" fill="#9cc7db">完成后自动回调工作</text>
 
   <!-- B -->
   <rect x="380" y="490" width="260" height="196" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="398" y="522" class="card-title">子任务 B</text>
+  <text x="398" y="522" class="card-title">下级任务 B</text>
   <rect x="556" y="504" width="68" height="22" rx="11" fill="#22c55e" fill-opacity="0.12" stroke="#22c55e" stroke-opacity="0.5"/>
   <text x="590" y="519" text-anchor="middle" font-size="10.5" font-weight="600" fill="#86efac">done</text>
   <line x1="398" y1="536" x2="622" y2="536" stroke="#223044"/>
@@ -122,7 +122,7 @@
 
   <!-- C -->
   <rect x="700" y="490" width="260" height="196" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="718" y="522" class="card-title">子任务 C</text>
+  <text x="718" y="522" class="card-title">下级任务 C</text>
   <rect x="876" y="504" width="68" height="22" rx="11" fill="#ef4444" fill-opacity="0.12" stroke="#ef4444" stroke-opacity="0.5"/>
   <text x="910" y="519" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fca5a5">error</text>
   <line x1="718" y1="536" x2="942" y2="536" stroke="#223044"/>
@@ -131,7 +131,7 @@
   <text x="718" y="604" class="label">会话<tspan dx="10" class="val">—</tspan></text>
   <text x="718" y="626" class="label">任务<tspan dx="10" class="val">文档检索 / 资料整理</tspan></text>
   <rect x="718" y="644" width="224" height="24" rx="8" fill="#ef4444" fill-opacity="0.05" stroke="#5b2b2b"/>
-  <text x="830" y="660" text-anchor="middle" font-size="10.5" fill="#e3b0b0">失败同样回调，由主 Agent 决定重派</text>
+  <text x="830" y="660" text-anchor="middle" font-size="10.5" fill="#e3b0b0">失败同样回调，由工作决定重派</text>
 
   <!-- D -->
   <rect x="1020" y="490" width="260" height="196" rx="14" fill="#131b28" stroke="#4a3f7a"/>
@@ -144,25 +144,25 @@
   <text x="1038" y="604" class="label">会话<tspan dx="10" class="val" fill="#c4b5fd">续跑 A 的 ses_d77c…</tspan></text>
   <text x="1038" y="626" class="label">任务<tspan dx="10" class="val">修复验收未通过项</tspan></text>
   <rect x="1038" y="644" width="224" height="24" rx="8" fill="#7c5cff" fill-opacity="0.06" stroke="#3d3566"/>
-  <text x="1150" y="660" text-anchor="middle" font-size="10.5" fill="#b9aee6">A 回调后由主 Agent 发起续派</text>
+  <text x="1150" y="660" text-anchor="middle" font-size="10.5" fill="#b9aee6">A 回调后由工作发起续派</text>
 
   <!-- Notes -->
-  <text x="700" y="726" text-anchor="middle" class="note">✕ 子任务之间没有直接连线 · 任务依赖只由主 Agent 收到回调后隐式编排 · 同一会话可被主 Agent 再次续派</text>
-  <text x="700" y="748" text-anchor="middle" font-size="12" fill="#8b97ab">拓扑：以唯一主 Agent 为中心的星型任务网络</text>
+  <text x="700" y="726" text-anchor="middle" class="note">✕ 下级任务之间没有直接连线 · 任务依赖只由工作收到回调后隐式编排 · 同一会话可被工作再次续派</text>
+  <text x="700" y="748" text-anchor="middle" font-size="12" fill="#8b97ab">拓扑：以唯一工作为中心的星型任务网络</text>
 
   <!-- Legend -->
   <rect x="60" y="788" width="390" height="46" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="80" y1="811" x2="116" y2="811" stroke="#5cc8f5" stroke-width="2" marker-end="url(#arrowBlue)"/>
   <text x="130" y="806" class="legend" font-weight="600" fill="#7dd3fc">派发任务</text>
-  <text x="130" y="822" font-size="10.5" fill="#8b97ab">主 Agent → 子任务</text>
+  <text x="130" y="822" font-size="10.5" fill="#8b97ab">工作→ 下级任务</text>
 
   <rect x="468" y="788" width="430" height="46" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="488" y1="811" x2="524" y2="811" stroke="#f0b35a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrowAmber)"/>
   <text x="538" y="806" class="legend" font-weight="600" fill="#f0b35a">完成回调</text>
-  <text x="538" y="822" font-size="10.5" fill="#8b97ab">子任务结果摘要 → 主 Agent（触发核对 / 续派）</text>
+  <text x="538" y="822" font-size="10.5" fill="#8b97ab">下级任务结果摘要 → 工作（触发核对 / 续派）</text>
 
   <rect x="916" y="788" width="424" height="46" rx="10" fill="#111925" stroke="#243148"/>
   <line x1="936" y1="811" x2="972" y2="811" stroke="#c4b5fd" stroke-width="2" stroke-dasharray="2 4"/>
   <text x="986" y="806" class="legend" font-weight="600" fill="#c4b5fd">会话续跑</text>
-  <text x="986" y="822" font-size="10.5" fill="#8b97ab">新 Run 复用同一 OpenCode 会话（仍由主 Agent 发起）</text>
+  <text x="986" y="822" font-size="10.5" fill="#8b97ab">新 Run 复用同一 OpenCode 会话（仍由工作发起）</text>
 </svg>

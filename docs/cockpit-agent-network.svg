@@ -49,16 +49,16 @@
   <rect width="1600" height="1160" fill="url(#glowBg)"/>
 
   <!-- Header -->
-  <text x="80" y="52" class="title">Cockpit 座舱 · 唯一主 Agent 子任务网络</text>
-  <text x="80" y="80" class="subtitle">唯一根节点（Conductor）负责规划与派发，子 Agent 作为独立叶子节点异步执行，结果经回调收敛回主 Agent</text>
+  <text x="80" y="52" class="title">Cockpit 座舱 · 唯一工作下级任务网络</text>
+  <text x="80" y="80" class="subtitle">唯一根节点（Conductor）负责规划与派发，任务作为独立叶子节点异步执行，结果经回调收敛回工作</text>
   <rect x="1214" y="34" width="306" height="40" rx="20" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.65"/>
   <text x="1367" y="59" text-anchor="middle" font-size="13.5" font-weight="600" fill="#ffd28a">INVARIANT · 逻辑上仅 1 个 Conductor</text>
 
   <!-- Left: conductor tools -->
   <rect x="80" y="120" width="300" height="250" rx="16" fill="#121925" stroke="#263244"/>
-  <text x="100" y="150" class="box-title">主 Agent 工具面（主 Agent 的派发入口）</text>
+  <text x="100" y="150" class="box-title">工作工具面（工作的派发入口）</text>
   <line x1="100" y1="163" x2="360" y2="163" stroke="#223044"/>
-  <text x="100" y="190" class="mono-line"><tspan class="mono" fill="#7dd3fc">dispatch_subagent()</tspan><tspan dx="8" fill="#8b97ab">创建子任务</tspan></text>
+  <text x="100" y="190" class="mono-line"><tspan class="mono" fill="#7dd3fc">dispatch_subagent()</tspan><tspan dx="8" fill="#8b97ab">创建下级任务</tspan></text>
   <text x="100" y="214" class="mono-line"><tspan class="mono">list_targets()</tspan><tspan dx="8" fill="#8b97ab">可选工程</tspan></text>
   <text x="100" y="238" class="mono-line"><tspan class="mono">list_runs()</tspan><tspan dx="8" fill="#8b97ab">运行状态</tspan></text>
   <text x="100" y="262" class="mono-line"><tspan class="mono">get_run_log()</tspan><tspan dx="8" fill="#8b97ab">日志尾部</tspan></text>
@@ -69,10 +69,10 @@
 
   <!-- Right: invariants -->
   <rect x="1220" y="120" width="300" height="250" rx="16" fill="#121925" stroke="#263244"/>
-  <text x="1240" y="150" class="box-title">唯一主 Agent · 设计约束</text>
+  <text x="1240" y="150" class="box-title">唯一工作 · 设计约束</text>
   <line x1="1240" y1="163" x2="1500" y2="163" stroke="#223044"/>
   <text x="1240" y="188" class="body"><tspan fill="#f0b35a">①</tspan><tspan dx="6">单实例单逻辑会话：仅 1 个 Conductor</tspan></text>
-  <text x="1240" y="213" class="body"><tspan fill="#f0b35a">②</tspan><tspan dx="6">子 Agent 无派发权，不递归建节点</tspan></text>
+  <text x="1240" y="213" class="body"><tspan fill="#f0b35a">②</tspan><tspan dx="6">任务无派发权，不递归建节点</tspan></text>
   <text x="1240" y="238" class="body"><tspan fill="#f0b35a">③</tspan><tspan dx="6">节点间无直连边，不互相通信</tspan></text>
   <text x="1240" y="263" class="body"><tspan fill="#f0b35a">④</tspan><tspan dx="6">所有协调只经 Conductor 收敛</tspan></text>
   <text x="1240" y="288" class="body"><tspan fill="#f0b35a">⑤</tspan><tspan dx="6">每次派发 = 1 个 Run，可续跑会话</tspan></text>
@@ -90,7 +90,7 @@
   <rect x="420" y="212" width="760" height="146" rx="18" fill="url(#gradConductor)" stroke="#f0b35a" stroke-width="2.2" filter="url(#softGlow)"/>
   <circle cx="464" cy="262" r="22" fill="#f0b35a" fill-opacity="0.14" stroke="#f0b35a" stroke-opacity="0.8"/>
   <text x="464" y="269" text-anchor="middle" font-size="19" font-weight="700" fill="#ffd695">C</text>
-  <text x="500" y="254" font-size="23" font-weight="700" fill="#ffd695">Conductor · 唯一主 Agent</text>
+  <text x="500" y="254" font-size="23" font-weight="700" fill="#ffd695">Conductor · 唯一工作</text>
   <rect x="1030" y="232" width="126" height="24" rx="12" fill="#f0b35a" fill-opacity="0.1" stroke="#f0b35a" stroke-opacity="0.45"/>
   <text x="1093" y="248" text-anchor="middle" font-size="11" font-weight="600" fill="#ffd695">单例 / 常驻主会话</text>
   <text x="500" y="278" font-size="12.5" fill="#cbd5e1">每实例仅 1 个 · 唯一持有用户会话 · 唯一规划 / 派发 / 验收 / 续派决策者</text>
@@ -152,7 +152,7 @@
   <!-- Persistence strip -->
   <text x="104" y="627" font-size="11.5" fill="#94a3b8">持久化 / 可观测：</text>
   <rect x="216" y="608" width="392" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
-  <text x="228" y="629" class="mono-line" font-size="11">conductor-chat.json ↔ 主 Agent 会话历史</text>
+  <text x="228" y="629" class="mono-line" font-size="11">conductor-chat.json ↔ 工作会话历史</text>
   <rect x="618" y="608" width="310" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
   <text x="630" y="629" class="mono-line" font-size="11">devdeck.json → orchestrator.runs</text>
   <rect x="938" y="608" width="230" height="32" rx="9" fill="#131b28" stroke="#2a394d"/>
@@ -162,7 +162,7 @@
 
   <!-- Subagent network container -->
   <rect x="80" y="680" width="1440" height="376" rx="18" fill="#0f1620" stroke="#263244"/>
-  <text x="104" y="710" font-size="15" font-weight="600" fill="#8bd8ff">子 Agent 执行池 · 子任务网络（星型扇出 / 回调收敛；节点间无横向边）</text>
+  <text x="104" y="710" font-size="15" font-weight="600" fill="#8bd8ff">任务执行池 · 下级任务网络（星型扇出 / 回调收敛；节点间无横向边）</text>
 
   <!-- Dispatch fan-out curves -->
   <g fill="none" stroke="#5cc8f5" stroke-width="1.8" stroke-opacity="0.85">
@@ -187,7 +187,7 @@
   <!-- Cards -->
   <!-- T1 -->
   <rect x="104" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="122" y="842" font-size="14" font-weight="600" fill="#e6edf6">T1 · 子任务节点</text>
+  <text x="122" y="842" font-size="14" font-weight="600" fill="#e6edf6">T1 · 下级任务节点</text>
   <rect x="338" y="826" width="78" height="22" rx="11" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55"/>
   <text x="377" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">running</text>
   <line x1="122" y1="856" x2="416" y2="856" stroke="#223044"/>
@@ -202,7 +202,7 @@
 
   <!-- T2 -->
   <rect x="458" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="476" y="842" font-size="14" font-weight="600" fill="#e6edf6">T2 · 子任务节点</text>
+  <text x="476" y="842" font-size="14" font-weight="600" fill="#e6edf6">T2 · 下级任务节点</text>
   <rect x="692" y="826" width="78" height="22" rx="11" fill="#22c55e" fill-opacity="0.12" stroke="#22c55e" stroke-opacity="0.5"/>
   <text x="731" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#86efac">done</text>
   <line x1="476" y1="856" x2="770" y2="856" stroke="#223044"/>
@@ -217,7 +217,7 @@
 
   <!-- T3 -->
   <rect x="812" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#2b3a4f"/>
-  <text x="830" y="842" font-size="14" font-weight="600" fill="#e6edf6">T3 · 子任务节点</text>
+  <text x="830" y="842" font-size="14" font-weight="600" fill="#e6edf6">T3 · 下级任务节点</text>
   <rect x="1046" y="826" width="78" height="22" rx="11" fill="#ef4444" fill-opacity="0.12" stroke="#ef4444" stroke-opacity="0.5"/>
   <text x="1085" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fca5a5">error</text>
   <line x1="830" y1="856" x2="1124" y2="856" stroke="#223044"/>
@@ -232,7 +232,7 @@
 
   <!-- T4 -->
   <rect x="1166" y="812" width="330" height="212" rx="14" fill="#131b28" stroke="#4a3f7a"/>
-  <text x="1184" y="842" font-size="14" font-weight="600" fill="#e6edf6">T4 · 续派子任务</text>
+  <text x="1184" y="842" font-size="14" font-weight="600" fill="#e6edf6">T4 · 续派下级任务</text>
   <rect x="1400" y="826" width="78" height="22" rx="11" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.55"/>
   <text x="1439" y="841" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7dd3fc">running</text>
   <line x1="1184" y1="856" x2="1478" y2="856" stroke="#2b2a48"/>
@@ -243,10 +243,10 @@
   <text x="1184" y="968" class="mono-line"><tspan fill="#7e8da3">scope</tspan><tspan dx="10" fill="#d6e0ec">修复验收未通过项</tspan></text>
   <text x="1184" y="990" class="mono-line"><tspan fill="#7e8da3">trigger</tspan><tspan dx="6" fill="#c4b5fd">T1 回调后由 Conductor 续派</tspan></text>
   <rect x="1182" y="998" width="298" height="18" rx="9" fill="#7c5cff" fill-opacity="0.06" stroke="#3d3566"/>
-  <text x="1331" y="1011" text-anchor="middle" font-size="10" fill="#b9aee6">仍由唯一 Conductor 发起，不形成子 Agent 递归树</text>
+  <text x="1331" y="1011" text-anchor="middle" font-size="10" fill="#b9aee6">仍由唯一 Conductor 发起，不形成任务递归树</text>
 
   <!-- Bottom note inside container -->
-  <text x="800" y="1048" text-anchor="middle" font-size="11.8" font-weight="600" fill="#e3a857">✕ 子 Agent ↔ 子 Agent 无直接通信边 · 子 Agent 无派发权 / 不递归建节点 · 任务依赖由 Conductor 基于回调隐式编排 · 同一 ses_ 会话可被多次 Run 续跑</text>
+  <text x="800" y="1048" text-anchor="middle" font-size="11.8" font-weight="600" fill="#e3a857">✕ 任务↔ 任务无直接通信边 · 任务无派发权 / 不递归建节点 · 任务依赖由 Conductor 基于回调隐式编排 · 同一 ses_ 会话可被多次 Run 续跑</text>
 
   <!-- Legend -->
   <g>
@@ -258,12 +258,12 @@
     <rect x="444" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
     <line x1="462" y1="1102" x2="492" y2="1102" stroke="#5cc8f5" stroke-width="2" stroke-dasharray="2 0"/>
     <text x="504" y="1097" font-size="12" font-weight="600" fill="#7dd3fc">② 扇出派发 / spawn</text>
-    <text x="504" y="1115" font-size="11" fill="#8b97ab">Orchestrator → 子任务 Run（异步）</text>
+    <text x="504" y="1115" font-size="11" fill="#8b97ab">Orchestrator → 下级任务 Run（异步）</text>
 
     <rect x="808" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
     <line x1="826" y1="1102" x2="856" y2="1102" stroke="#f0b35a" stroke-width="2" stroke-dasharray="6 4"/>
     <text x="868" y="1097" font-size="12" font-weight="600" fill="#f0b35a">③ 结果回调 / 摘要回传</text>
-    <text x="868" y="1115" font-size="11" fill="#8b97ab">子任务 Run → Callback Injector</text>
+    <text x="868" y="1115" font-size="11" fill="#8b97ab">下级任务 Run → Callback Injector</text>
 
     <rect x="1172" y="1076" width="348" height="52" rx="10" fill="#111925" stroke="#243148"/>
     <line x1="1190" y1="1102" x2="1220" y2="1102" stroke="#f0b35a" stroke-width="2" stroke-dasharray="6 4"/>

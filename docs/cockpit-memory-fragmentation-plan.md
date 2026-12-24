@@ -1,7 +1,7 @@
 # Cockpit 记忆碎片化机制 · 实现计划
 
 > 版本：v1（计划稿）  
-> 范围：主 Agent / 任意子 Agent 的任务记忆碎片、激活召回、记忆等级与权重归一化、命中强化、持久化与缓存  
+> 范围：工作 / 任意任务的任务记忆碎片、激活召回、记忆等级与权重归一化、命中强化、持久化与缓存  
 > 关联文档：`docs/cockpit-memory-architecture.svg`
 
 ---
@@ -12,42 +12,42 @@
 
 | 能力 | 状态 |
 |---|---|
-| 主 Agent 历史分目录持久化 `conductors/<id>/{meta,messages,memory}.json` | ✅ 已实现 |
+| 工作历史分目录持久化 `conductors/<id>/{meta,messages,memory}.json` | ✅ 已实现 |
 | 原始历史完整保留，不按条数/长度裁剪 | ✅ 已实现 |
 | 长期记忆摘要 `memory.json`（folded / faded / level 1-2） | ✅ 已实现 |
 | 模型视图压缩：近景 32K、旧回合折叠、单条大工具结果/长回复头尾压缩 | ✅ 已实现 |
 | 模型视图 WeakMap 缓存 + 长度缓存 + 图片 base64 缓存 | ✅ 已实现 |
-| 主 Agent 间任务/回调/会话/总线 token 隔离 | ✅ 已实现 |
+| 工作间任务/回调/会话/总线 token 隔离 | ✅ 已实现 |
 | 移除 `max_tokens`、空回复报错 | ✅ 已实现 |
 
 ### 1.2 缺口
 
 1. 长期记忆只是按时间 “舍远取近”，**没有按任务建立记忆索引**；旧任务细节被折叠后无法被精准唤醒。
-2. 子任务回调只带回一段结果摘要，**不会带回该任务当初的约束、决策、文件、上下文**。
+2. 下级任务回调只带回一段结果摘要，**不会带回该任务当初的约束、决策、文件、上下文**。
 3. 记忆权重只有 FIFO/简单 level，**没有命中强化、等级升级、归一化权重淘汰**。
 4. 没有任务记忆碎片文件、没有 `recall_memory` 工具、没有调试观测面。
 5. 记忆折叠、命中、权重变化缺少统一持久化模型与审计。
 
 ### 1.3 目标
 
-- **任务碎片创建**：主 Agent 或任意子 Agent 触发新任务时，为该任务建立 `frag_<runId>` 记忆碎片与索引。
+- **任务碎片创建**：工作或任意任务触发新任务时，为该任务建立 `frag_<runId>` 记忆碎片与索引。
 - **线索唤醒**：任务回调、用户提及、`recall_memory` 命中时激活碎片，把被压缩丢掉的上下文重新注入本轮模型请求。
 - **等级与权重**：反复被强调/命中的记忆升级、加权；压缩淘汰按归一化权重进行，高等级记忆丢弃权重更低、半衰期更长。
-- **持久化与缓存**：碎片、索引、命中审计、权重全部落盘到主 Agent 独立目录；多级缓存避免重复序列化；不破坏原始历史、不突破既有隔离。
+- **持久化与缓存**：碎片、索引、命中审计、权重全部落盘到工作独立目录；多级缓存避免重复序列化；不破坏原始历史、不突破既有隔离。
 
 ### 1.4 设计原则
 
 - **原始历史不可变**：`messages.json` 只追加，记忆层只作为派生数据，可重建。
 - **确定性优先**：碎片抽取、命中评分、权重计算全部本地确定性完成，不依赖额外模型调用；模型语义提炼只做可选增强。
 - **失败不阻塞任务**：记忆读写/索引错误只记日志，绝不影响任务派发与模型对话。
-- **主 Agent 隔离**：碎片/索引/hits 严格按 `conductorId` 隔离；子任务树内继承，跨主 Agent 拒绝。
+- **工作隔离**：碎片/索引/hits 严格按 `conductorId` 隔离；下级任务树内继承，跨工作拒绝。
 - **请求有界**：无论历史多大，进入上游请求的上下文保持几十 KB 量级。
 
 ---
 
 ## 2. 目标架构与数据模型
 
-### 2.1 目录结构（每主 Agent 独立）
+### 2.1 目录结构（每工作独立）
 
 ```
 ~/.cockpit/orchestrator/conductors/<cid>/
@@ -239,7 +239,7 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 ### 3.4 记忆生命周期
 
 ```
-触发新任务 ──► 创建碎片（目标/约束/验收/文件/关键词/父快照）
+触发新任务──► 创建碎片（目标/约束/验收/文件/关键词/父快照）
                  │
 旧回合折叠 ──► 长期记忆条目 refs 指向碎片
                  │
@@ -260,23 +260,23 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 | 文件 / 函数 | 改造内容 | 阶段 |
 |---|---|---|
 | `electron/lib/memory-store.js` | 新增 MemoryStore + 纯函数权重/评分/抽取 | M1 |
-| `orchestrator.js: init/loadConductors` | 初始化每主 Agent 的 MemoryStore；加载 `memory/index`；损坏自动重建 | M1 |
+| `orchestrator.js: init/loadConductors` | 初始化每工作的 MemoryStore；加载 `memory/index`；损坏自动重建 | M1 |
 | `orchestrator.js: dispatch` | run 创建后 `createTaskFragment`；继承 parent/root；`run.fragmentId`；续跑/唤醒不重复建碎片只挂靠 | M1 |
-| `orchestrator.js: dispatchOpenCode` | 保留原始 prompt；可选在子任务 env 传入 `COCKPIT_FRAGMENT_ID`（P2 可选） | M2 |
+| `orchestrator.js: dispatchOpenCode` | 保留原始 prompt；可选在下级任务 env 传入 `COCKPIT_FRAGMENT_ID`（P2 可选） | M2 |
 | `orchestrator.js: onRunFinished` | `updateFragmentResult` 写回结果/状态/错误/产物；触发结果事实提取 | M1 |
-| `orchestrator.js: routeCallback` | 按 `fromRun.id` 精确查碎片 → `activate`；将激活列表随消息投递给目标主 Agent/任务 | M2 |
+| `orchestrator.js: routeCallback` | 按 `fromRun.id` 精确查碎片 → `activate`；将激活列表随消息投递给目标工作/任务 | M2 |
 | `orchestrator.js: wakeTaskWithCallback` | prompt 注入该任务原碎片上下文（而不是只给回调文本） | M2 |
 | `orchestrator.js: sendToConductor` | 支持携带 `opts.activations`；按回合排队原样传给 `directTurn` | M2 |
 | `orchestrator.js: directTurn` | 接收 activations；用户消息先做线索检索合并；`buildModelContext(conductor, activations)` | M2/M3 |
 | `orchestrator.js: buildModelContext` | 注入“激活记忆块”（优先级 L3+ facts，≤6K 字符）；保持 system+长期记忆前缀稳定；不写回 raw 消息 | M2 |
 | `orchestrator.js: applyMemoryBudget` | 从 FIFO 改为权重归一化排序淘汰/降级；高等级保留；refs 更新 | M4 |
 | `orchestrator.js: load/saveConductorMemory` | memory.json v1 → v2 迁移与读写；维护 stats/refs | M4 |
-| `orchestrator.js: execTool/llmTools` | 新增 `recall_memory` 工具（仅当前主 Agent）；描述补充隔离说明 | M3 |
+| `orchestrator.js: execTool/llmTools` | 新增 `recall_memory` 工具（仅当前工作）；描述补充隔离说明 | M3 |
 | `orchestrator.js: conductorBrief` | 增加一段记忆机制说明：可调用 `recall_memory`、回调动作为激活线索 | M3 |
 | `electron/main.js` / `preload.js` | 可选新增 `orchestrator:memoryDebug` IPC（查看碎片/权重/命中） | M5 |
 | `OrchestratorConsole.tsx` | 可选记忆调试面板/回合激活标记（默认折叠，不干扰主 UI） | M5 |
 
-> 隔离要求：所有 fragment/index/hits 读写必须带 `conductorId` 校验；HTTP 总线/工具/回调全部只能访问当前 token 所属主 Agent 的碎片。
+> 隔离要求：所有 fragment/index/hits 读写必须带 `conductorId` 校验；HTTP 总线/工具/回调全部只能访问当前 token 所属工作的碎片。
 
 ---
 
@@ -308,7 +308,7 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 | 层级 | 内容 | 策略 |
 |---|---|---|
 | L1 模型视图缓存 | `modelViewEntry` WeakMap + 已序列化长度；图片 dataURL cache | 已实现；碎片激活块文本按 `fragment.id+version+fingerprint` 小 cache |
-| L2 碎片热缓存 | 每主 Agent FragmentStore 的 index、最近访问碎片 LRU（64） | 启动时加载 index；新碎片/激活时更新 |
+| L2 碎片热缓存 | 每工作 FragmentStore 的 index、最近访问碎片 LRU（64） | 启动时加载 index；新碎片/激活时更新 |
 | L3 磁盘持久化 | `memory/index.json`、`fragments/*.json`、`hits.jsonl`、`memory.json` | 原子写（tmp+rename）；创建/升级/回调命中立即落盘；普通 hit 计数 200ms debounce 合并，回合结束/退出前强制 flush |
 | Prompt 前缀 | system（brief + 长期记忆）+ 历史近期消息 | 激活块插在最新消息前，保证旧前缀稳定利于 provider prompt cache |
 
@@ -320,7 +320,7 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 
 1. 启动时若 `<cid>/memory/` 不存在则创建，`memory.json` v1 条目补齐新字段（`id/level/hits/emphasis/refs/rawWeight`），写回 v2，并保留 `.bak-v1` 备份（可选）。
 2. 现有 `messages.json` 不改动；碎片创建只对应新任务，历史旧任务可通过回调/关键词懒创建碎片（从历史消息回溯匹配 runId）。
-3. 删除/归档主 Agent：`memory/` 随目录整体归档/恢复；token 撤销逻辑不变。
+3. 删除/归档工作：`memory/` 随目录整体归档/恢复；token 撤销逻辑不变。
 4. 升级前压缩的长期记忆条目无 `refs` 时按纯权重参与淘汰，不影响运行。
 
 ---
@@ -336,11 +336,11 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 - 索引创建/查询/损坏重建；碎片 CRUD 与原子写入。
 
 ### 8.2 集成测试（临时目录 + 临时 bus，不碰线上数据）
-- 主 Agent `dispatch` → 生成 `frag_<runId>` 与 `index.byTaskId`。
+- 工作 `dispatch` → 生成 `frag_<runId>` 与 `index.byTaskId`。
 - 历史折叠后触发该 run 的 callback → `routeCallback` 激活碎片 → `directTurn` 模型上下文包含“任务记忆激活”块与 L3 约束。
 - 用户消息关键词/项目/runId 命中 → 自动检索激活并更新 hits/level。
 - `wakeTaskWithCallback` 续跑 prompt 含碎片记忆。
-- `recall_memory` 工具仅返回当前主 Agent 碎片；跨主 Agent 查询/回调被拒绝。
+- `recall_memory` 工具仅返回当前工作碎片；跨工作查询/回调被拒绝。
 - 重启后 load：碎片、权重、hits、等级、memory v2 完整恢复。
 - 重复命中同轮去重；强调语句触发 emphasis/level++。
 - 请求体预算：合成 30×600KB 工具结果 + 激活块仍 ≤ 约 50KB；长历史不重新序列化。
@@ -377,7 +377,7 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 - [ ] 强调检测（关键词 + 重复事实）→ `emphasisCount++` / `level↑`。
 - [ ] 共现 links 强化。
 - [ ] 新增 `recall_memory` 工具并接入 `conductorBrief` 工具说明与隔离校验。
-- [ ] 测试：命中加权、等级升级、跨主 Agent 隔离。
+- [ ] 测试：命中加权、等级升级、跨工作隔离。
 
 ### M4 权重淘汰与长期记忆融合（P2）
 - [ ] `applyMemoryBudget` 改用归一化权重淘汰/降级。
@@ -401,12 +401,12 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 
 ## 10. 验收标准
 
-- [ ] 任意主 Agent/子 Agent 触发新任务，均建立带 `runId` 索引的任务记忆碎片并持久化。
+- [ ] 任意工作/任务触发新任务，均建立带 `runId` 索引的任务记忆碎片并持久化。
 - [ ] 任务回调/用户提及/工具查询能命中并激活对应碎片；被折叠的原任务细节可重新进入模型上下文。
 - [ ] 记忆等级可被重复强调/命中提升并持久化；同一预算下高等级记忆比低等级更晚被降级/淘汰。
 - [ ] 权重按候选池归一化，淘汰顺序可预测且可观测。
 - [ ] 重启后碎片、索引、命中、等级、权重完整恢复。
-- [ ] 原始 `messages.json` 未被修改/裁剪；跨主 Agent 访问全部拒绝。
+- [ ] 原始 `messages.json` 未被修改/裁剪；跨工作访问全部拒绝。
 - [ ] 单次模型请求体保持有界（大历史/大工具结果/激活块场景 ≤ 数十 KB）；缓存命中路径无全量重序列化。
 - [ ] 单元/集成测试、`node --check`、`tsc --noEmit`、`vite build` 全部通过。
 

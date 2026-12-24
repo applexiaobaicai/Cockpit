@@ -701,11 +701,11 @@ mainRows.push([
   `newFirst ${fmtInt(nf.n)} 步、首步加权命中率 ${pct2(catHit('newFirst'))}；input ${fmtInt(nf.input)}、cacheWrite ${fmtInt(nf.cacheWrite)}；若按“冷启动 input+cacheWrite 全可转 cacheRead”估算，理论上限 +${f2((nfCost / total.den) * 100)}pp`,
 ]);
 mainRows.push([
-  '子 Agent 派生默认新会话',
+  '任务派生默认新会话',
   '每次派生新会话都要重新付一次前缀冷启动成本',
   conductorCold.den > 0 ? `${f2((conductorCold.cacheRead / total.cacheRead) * 100)}%（${fmtInt(conductorCold.cacheRead)}，source=conductor 新会话首步）` : '数据不支持（无 source=conductor 新会话）',
   `${ppVal(conductorPP)} 实际首步贡献；派生冷启动成本估算 −${f2((conductorCost / total.den) * 100)}pp（${fmtInt(conductorCost)} / ${fmtInt(total.den)}）`,
-  `${fmtInt(conductorCold.n)} 次 source=conductor 且新会话的派发（devdeck parentId 全为 null，无法精确区分主/子任务，此为近似口径）；不含 source 为空的新会话 ${fmtInt(coldBySource.null?.n || 0)} 次；全部新会话/无 sessionId 首步共 ${fmtInt(coldAll.n)} 次、冷启动成本 ${fmtInt(coldAllCost)}（估算 −${f2(coldAllPP)}pp）`,
+  `${fmtInt(conductorCold.n)} 次 source=conductor 且新会话的派发（devdeck parentId 全为 null，无法精确区分主/下级任务，此为近似口径）；不含 source 为空的新会话 ${fmtInt(coldBySource.null?.n || 0)} 次；全部新会话/无 sessionId 首步共 ${fmtInt(coldAll.n)} 次、冷启动成本 ${fmtInt(coldAllCost)}（估算 −${f2(coldAllPP)}pp）`,
 ]);
 mainRows.push([
   '上下文压缩/裁剪策略',
@@ -769,7 +769,7 @@ p();
 p('- **系统提示/工具定义变化无法判定**：日志和 devdeck 没有系统提示文本、工具定义列表及其 hash/版本号；只能证模型维度 0 次切换，不能判断工具定义/系统提示字节是否变化，也无法把 d 类事件进一步细分（本次 d 类命中 0 个仅表示“未观测到可判定的 d”，不等于证明不存在）。');
 p(`- **提供方缓存 TTL/逐出策略不可见**：数据只有 step_start/step_finish 时间戳、token 计数，没有缓存键、前缀 hash、TTL/逐出原因；TTL 归因只能用“间隔 >15min”做代理，${fmtInt(clsE.filter((e) => e.gap !== null && e.gap < 60).length)} 个 <60s 的断裂事件被迫归入 e 类。`);
 p('- **cacheWrite 字段在本次口径全为 0**：DeepSeek/opencode 组合下 cacheWrite 全 0，无法分析“写入后下期命中”的真实转化；只在 opencode.db 全库发现 3 个旧 session 共 18 步 cacheWrite>0（不在本口径内）。');
-p('- **Cockpit 子任务父子关系缺失**：devdeck 所有 run 的 `parentId` 为 null、`depth` 为 0，无法精确区分主 Agent 派发与子 Agent 派生；第 5 节用 `source=conductor` 且新会话作为近似口径。opencode.db 的 360 个子会话父 session 均不在本次 Cockpit session 集合中，不能归入 95.22% 基线。');
+p('- **Cockpit 下级任务父子关系缺失**：devdeck 所有 run 的 `parentId` 为 null、`depth` 为 0，无法精确区分工作派发与任务派生；第 5 节用 `source=conductor` 且新会话作为近似口径。opencode.db 的 360 个子会话父 session 均不在本次 Cockpit session 集合中，不能归入 95.22% 基线。');
 p('- **compaction 事件在 Cockpit session 中为 0**：只能通过“上下文骤降 >30%”启发式检测（0 步命中）；1 个 denom=0 的零 token step 无法判断是否与截断有关。');
 p(`- **步间间隔采用 \`step_start\` − 上一步 \`step_finish\`**：这是空闲间隔而非完整墙钟间隔；若改用 finish 到 finish，分档会变化（<60s ${fmtInt(finishGapBuckets['<60s'])}、1–5min ${fmtInt(finishGapBuckets['1–5min'])}、5–15min ${fmtInt(finishGapBuckets['5–15min'])}、>15min ${fmtInt(finishGapBuckets['>15min'])}），但结论不变（无 >15min rest 步）。`);
 p('- **零 token step**：' + (zeroDenomSteps.length ? zeroDenomSteps.map((x) => `${x.run}#${x.idx}`).join('、') : '无') + ' 的 denom=0，不参与命中率与断裂事件计算。');

@@ -123,7 +123,7 @@
 | 同一 run 多步连续执行（session 内只追加不改前缀） | run 内第 2 步起复用同一 session 上下文，不重建前缀 | 97.96%（344,242,176） | +93.27pp（= 93.27pp） | rest 3,849 步，加权命中率 96.31%；其中第 10+ 步合并 2,043 步、命中率 97.84%、贡献 72.00pp |
 | 派发时 `--session` 复用既有会话 | 跨 run 复用热 session，首步直接读取已有前缀 | 0.80%（2,796,160） | +0.76pp 直接贡献；复用组整体命中率 96.41% vs 新派发组 94.98%（+1.43pp，当前快照；背景快照 96.52% vs 95.00% = +1.52pp） | reuseFirst 46 步、首步加权命中率 80.92%；复用 run 46 个，新派发 run 316 个；跨 run 间隔 >15min 2 步中 1 步过期（见 2.1） |
 | 每次派发新建 session（冷启动） | 没有历史 session 可复用，首步只能走 input/新前缀写入 | 1.12%（3,939,840） | 首步实际贡献 +1.07pp；冷启动未命中成本估算 −0.99pp（3,662,057 / 369,074,637） | newFirst 316 步、首步加权命中率 51.83%；input 3,662,057、cacheWrite 0；若按“冷启动 input+cacheWrite 全可转 cacheRead”估算，理论上限 +0.99pp |
-| 子 Agent 派生默认新会话 | 每次派生新会话都要重新付一次前缀冷启动成本 | 1.16%（4,075,264，source=conductor 新会话首步） | +1.10pp 实际首步贡献；派生冷启动成本估算 −0.73pp（2,678,592 / 369,074,637） | 287 次 source=conductor 且新会话的派发（devdeck parentId 全为 null，无法精确区分主/子任务，此为近似口径）；不含 source 为空的新会话 49 次；全部新会话/无 sessionId 首步共 336 次、冷启动成本 3,840,963（估算 −1.04pp） |
+| 任务派生默认新会话 | 每次派生新会话都要重新付一次前缀冷启动成本 | 1.16%（4,075,264，source=conductor 新会话首步） | +1.10pp 实际首步贡献；派生冷启动成本估算 −0.73pp（2,678,592 / 369,074,637） | 287 次 source=conductor 且新会话的派发（devdeck parentId 全为 null，无法精确区分主/下级任务，此为近似口径）；不含 source 为空的新会话 49 次；全部新会话/无 sessionId 首步共 336 次、冷启动成本 3,840,963（估算 −1.04pp） |
 | 上下文压缩/裁剪策略 | 保护上下文不溢出；若触发会重建/裁剪前缀，属于潜在破坏命中的 c 类事件 | 0.00% | 0.00pp | 样本内 compaction part = 0（对应 Cockpit session）；rest 步中上下文骤降 >30% = 0 步；仅 1 个 denom=0 的零 token step（run_mxx4t9k7_w2yz#59）不计。结论：未触发，无可测影响 |
 | 无 sessionId 派发的路径 | 无法跨 run 复用 session，每次按新会话处理（首步冷启动） | 0.12%（417,024） | +0.11pp 实际首步贡献；冷启动成本估算 −0.05pp（178,906 / 369,074,637） | nosidFirst 20 步、首步加权命中率 69.98%；无 sessionId run 20 个（占 5.24%），整体命中率 96.46%；但每个 run 首步仍付一次冷启动 |
 | 工具定义/系统提示稳定性 | 前缀中的系统提示与工具 schema 不变，避免每步前缀字节变化 | 数据不支持 | 数据不支持 | 模型稳定性：Cockpit 316 个 session 中中途换模型 0 个（模型分布 deepseek-v4.1-flash=315，deepseek-v4-flash-0731=1）；但系统提示/工具定义没有 hash 或版本字段，无法判断其稳定性对命中率的贡献（缺失字段见“数据缺口”） |
@@ -153,7 +153,7 @@ opencode.db 子会话（`parent_id IS NOT NULL`）另有 360 个（首步可解�
 - **系统提示/工具定义变化无法判定**：日志和 devdeck 没有系统提示文本、工具定义列表及其 hash/版本号；只能证模型维度 0 次切换，不能判断工具定义/系统提示字节是否变化，也无法把 d 类事件进一步细分（本次 d 类命中 0 个仅表示“未观测到可判定的 d”，不等于证明不存在）。
 - **提供方缓存 TTL/逐出策略不可见**：数据只有 step_start/step_finish 时间戳、token 计数，没有缓存键、前缀 hash、TTL/逐出原因；TTL 归因只能用“间隔 >15min”做代理，59 个 <60s 的断裂事件被迫归入 e 类。
 - **cacheWrite 字段在本次口径全为 0**：DeepSeek/opencode 组合下 cacheWrite 全 0，无法分析“写入后下期命中”的真实转化；只在 opencode.db 全库发现 3 个旧 session 共 18 步 cacheWrite>0（不在本口径内）。
-- **Cockpit 子任务父子关系缺失**：devdeck 所有 run 的 `parentId` 为 null、`depth` 为 0，无法精确区分主 Agent 派发与子 Agent 派生；第 5 节用 `source=conductor` 且新会话作为近似口径。opencode.db 的 360 个子会话父 session 均不在本次 Cockpit session 集合中，不能归入 95.22% 基线。
+- **Cockpit 下级任务父子关系缺失**：devdeck 所有 run 的 `parentId` 为 null、`depth` 为 0，无法精确区分工作派发与任务派生；第 5 节用 `source=conductor` 且新会话作为近似口径。opencode.db 的 360 个子会话父 session 均不在本次 Cockpit session 集合中，不能归入 95.22% 基线。
 - **compaction 事件在 Cockpit session 中为 0**：只能通过“上下文骤降 >30%”启发式检测（0 步命中）；1 个 denom=0 的零 token step 无法判断是否与截断有关。
 - **步间间隔采用 `step_start` − 上一步 `step_finish`**：这是空闲间隔而非完整墙钟间隔；若改用 finish 到 finish，分档会变化（<60s 3,696、1–5min 146、5–15min 7、>15min 0），但结论不变（无 >15min rest 步）。
 - **零 token step**：run_mxx4t9k7_w2yz#59 的 denom=0，不参与命中率与断裂事件计算。
