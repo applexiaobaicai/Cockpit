@@ -23,6 +23,14 @@ const llmMod = require(path.join(ROOT, 'electron/lib/llm.js'));
 llmMod.getSettings = () => null;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-mem-integ-t2-'));
+// 成功/失败两条出口共用同一清理逻辑，避免成功路径残留临时目录。
+function cleanupTmp() {
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+}
 let pass = 0;
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
@@ -352,13 +360,10 @@ function readFrag(conductorDir, fragId) {
   ok('该 activate 来自 turn 线索（turnId=turn:…）', String(actLinesOf(liveD.fragmentId).slice(-1)[0].turnId).startsWith('turn:'), String(actLinesOf(liveD.fragmentId).slice(-1)[0].turnId));
 
   console.log(`\n全部通过：${pass} 项断言 PASS，退出码 0`);
+  cleanupTmp();
   process.exit(0);
 })().catch((e) => {
-  try {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  cleanupTmp();
   console.error('SELFTEST FAILED:', (e && e.stack) || e);
   process.exit(1);
 });
