@@ -2313,7 +2313,9 @@ Base: ${base}
     const steps = [];
     let finalText = '';
     let finished = false;
-    const maxSteps = Math.max(1, Number(this.opts && this.opts.maxSubagentSteps) || 30);
+    const rawMaxSteps = (this.opts && this.opts.maxSubagentSteps) ?? process.env.COCKPIT_MAX_SUBAGENT_STEPS;
+    const numMaxSteps = Number(rawMaxSteps);
+    const maxSteps = Number.isFinite(numMaxSteps) && numMaxSteps > 0 ? numMaxSteps : Infinity;
     run.logPath = path.join(this.logsDir, `${run.id}.log`);
     try {
       const settings = llm.getSettings();
