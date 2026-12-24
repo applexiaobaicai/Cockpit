@@ -3,7 +3,7 @@
   "name": "Token 吞吐量",
   "title": "Token 吞吐量",
   "version": "1.0.0",
-  "description": "实时统计当前正在运行的子 Agent 每秒产出 token（tokens/s）：解析运行日志中带时间戳的 [usage] 行，滑动窗口 5s/15s/60s、近 60s 序列与活跃运行明细",
+  "description": "实时统计当前正在运行的任务每秒产出 token（tokens/s）：解析运行日志中带时间戳的 [usage] 行，滑动窗口 5s/15s/60s、近 60s 序列与活跃运行明细",
   "main": "main.js",
   "enabledByDefault": true,
   "panel": {

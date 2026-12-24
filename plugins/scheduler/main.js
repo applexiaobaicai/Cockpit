@@ -463,7 +463,7 @@ module.exports.activate = function activate(ctx) {
     await ctx.sendToConductor(prompt);
     run.details = [{ kind: 'conductor-task', prompt: prompt.slice(0, 1000) }];
     run.status = 'done';
-    run.summary = '已生成任务并提交给主 Agent';
+    run.summary = '已生成任务并提交给工作';
   }
 
   async function triggerJob(id, triggeredBy) {

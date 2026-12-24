@@ -18,7 +18,7 @@
  *   [2026-12-24T06:07:46.752Z] [usage] step=1 input=40531 output=276 reasoning=87 cacheRead=0 cacheWrite=0 total=40807
  * - tokens/s 按 **output**（模型每秒产出的 token）计：窗口内 output 之和 / 窗口秒数；
  *   total 含 input/cache 读取（上下文灌入），不等于"产出"，故不采用。
- * - 只统计本主 Agent / conductor 自己的 runs：runs 一律经 ctx.runs(conductorId) 取（conductorId 来自 payload，
+ * - 只统计本工作 / conductor 自己的 runs：runs 一律经 ctx.runs(conductorId) 取（conductorId 来自 payload，
  *   缺省回退读 conductors.json 的 activeId，再回退 'conductor'；不传空串去扫全部 conductor 的 runs）。
  * - 只读日志文件：不注册定时器、不改 orchestrator；每次 handler 调用按 (ino, size, mtime) 增量读（只读新追加的字节），
  *   首次最多回读文件尾部 2MB。
@@ -183,7 +183,7 @@ function lastEventAt(events) {
   return last;
 }
 
-// 主 Agent 根目录：默认 ~/.cockpit/orchestrator（orchestrator.js:113-114；main.js:648-654 初始化未传 root）
+// 工作根目录：默认 ~/.cockpit/orchestrator（orchestrator.js:113-114；main.js:648-654 初始化未传 root）
 function defaultOrchRoot() {
   return path.join(os.homedir(), '.cockpit', 'orchestrator');
 }
