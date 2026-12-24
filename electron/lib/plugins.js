@@ -223,9 +223,11 @@ class PluginManager {
         return this.orchestrator.dispatch(opts);
       },
       // 编排器运行记录（含 usage；可按 conductorId 过滤）
-      runs: (conductorId) => {
+      // 默认精简：result 为尾部 2000 预览 + resultFile（logs/<runId>.result.txt 绝对路径）；
+      // 需要全量时传 opts={full:true}（对应 HTTP /cockpit/runs?full=1 或 ?full=true，从 resultFile 读回全量 result，并附 logTail）
+      runs: (conductorId, opts) => {
         if (!this.orchestrator || typeof this.orchestrator.listRuns !== 'function') return [];
-        return this.orchestrator.listRuns(conductorId);
+        return this.orchestrator.listRuns(conductorId, opts || {});
       },
       // 用量汇总（口径见 electron/lib/usage.js）
       usageSummary: (conductorId) => {

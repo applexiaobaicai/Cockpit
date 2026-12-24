@@ -49,6 +49,18 @@ const MEMORY_CONTEXT_CHARS = 8000;
 const TOOL_VIEW_CHARS = 3200;      // 工具结果：保留开头 2000 + 结尾 800，其余省略并标注
 const ASSISTANT_VIEW_CHARS = 9000; // 超长助手回复的模型视图上限
 const USER_VIEW_CHARS = 24000;     // 超长用户消息的模型视图上限
+// run 输出精简 + 结果落盘：默认只回传尾部预览，全量写入 logs/<runId>.result.txt（?full=1 或 ?full=true 时读回）
+const RESULT_PREVIEW_CHARS = 2000; // 精简 run 的 result / resultPreview / logTail 保留的尾部长度
+// 布尔型查询参数解析（如 ?full=1 / ?full=true）：大小写不敏感接受 1 / true；缺省、空、0、false 等一律 false
+function isTruthyQuery(v) {
+  return /^(1|true)$/i.test(String(v == null ? '' : v).trim());
+}
+// 空 result 落盘占位前缀：已结束但 result 为空的 run 也落盘一行占位说明（内容契约见 saveRunResultFile）
+const RESULT_PLACEHOLDER_PREFIX = '【空结果占位】';
+// 工具结果入 history 前的截断阈值：超过则保留头 1000 + 尾 800，全文写 logs/tool-<runId>-<序号>.log
+const TOOL_RESULT_MAX_CHARS = 4000;
+const TOOL_RESULT_HEAD_CHARS = 1000;
+const TOOL_RESULT_TAIL_CHARS = 800;
 const IMAGE_MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -206,8 +218,102 @@ class Orchestrator extends EventEmitter {
     return usageParser.summarizeUsage(runs);
   }
 
-  publicRun(r) {
-    if (!r) return null;
+  resultFileRelPath(runId) {
+    return `logs/${runId}.result.txt`;
+  }
+
+  resultFilePath(runId) {
+    return this.logsDir ? path.join(this.logsDir, `${runId}.result.txt`) : '';
+  }
+
+  // 已结束 run 的 result 落盘（幂等：覆盖写；运行中不落盘）
+  // 文件内容契约（logs/<runId>.result.txt，utf8，不加额外换行）：
+  //   - result 非空白：文件内容 === 全量 result 原文
+  //   - result 为空/空白（error、abort、空输出等）：文件内容 === 单行占位说明，形如
+  //     【空结果占位】run=<runId>｜状态=<status>｜原因=<run.error 压缩空白后截断 500 字，缺省为「未记录错误信息（result 为空）」>
+  //   占位说明以 RESULT_PLACEHOLDER_PREFIX 开头，publicRun(full) 读回后以 resultIsPlaceholder=true 标注，不当作模型输出
+  saveRunResultFile(run) {
+    if (!run || !run.id) return '';
+    if (run.status === 'running') return ''; // 运行中不产生 result 文件
+    const file = this.resultFilePath(run.id);
+    if (!file) return '';
+    const text = String(run.result == null ? '' : run.result);
+    const content = text.trim() ? text : this.buildEmptyResultPlaceholder(run);
+    try {
+      fs.writeFileSync(file, content, 'utf8');
+    } catch {
+      return '';
+    }
+    return this.resultFileRelPath(run.id);
+  }
+
+  // 空 result 的单行占位说明（文件内容契约见 saveRunResultFile）
+  buildEmptyResultPlaceholder(run) {
+    const id = String((run && run.id) || '');
+    const status = String((run && run.status) || 'unknown');
+    const reasonRaw = String((run && run.error) || '').replace(/\s+/g, ' ').trim();
+    const reason = reasonRaw ? reasonRaw.slice(0, 500) : '未记录错误信息（result 为空）';
+    return `${RESULT_PLACEHOLDER_PREFIX}run=${id}｜状态=${status}｜原因=${reason}`;
+  }
+
+  isResultPlaceholder(text) {
+    return typeof text === 'string' && text.startsWith(RESULT_PLACEHOLDER_PREFIX);
+  }
+
+  resultFileExists(runId) {
+    const file = this.resultFilePath(runId);
+    if (!file) return false;
+    try {
+      return fs.existsSync(file);
+    } catch {
+      return false;
+    }
+  }
+
+  readRunResultFile(runId) {
+    const file = this.resultFilePath(runId);
+    if (!file) return '';
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch {
+      return '';
+    }
+  }
+
+  // 只读文件尾部（按字节 seek 后 read，避免整份同步读）：最多返回最后 maxChars 个字符
+  readFileTail(filePath, maxChars = RESULT_PREVIEW_CHARS) {
+    if (!filePath) return '';
+    let fd = null;
+    try {
+      fd = fs.openSync(filePath, 'r');
+      const size = fs.fstatSync(fd).size;
+      if (size <= 0) return '';
+      // utf8 单字符最多 4 字节：按 maxChars*4 估读尾部字节即可覆盖 maxChars 个字符
+      const wantBytes = Math.min(size, Math.max(4096, maxChars * 4));
+      const buf = Buffer.allocUnsafe(wantBytes);
+      const read = fs.readSync(fd, buf, 0, wantBytes, size - wantBytes);
+      const text = buf.toString('utf8', 0, read);
+      return text.length > maxChars ? text.slice(-maxChars) : text;
+    } catch {
+      return '';
+    } finally {
+      if (fd != null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  runLogPath(run) {
+    if (!run) return '';
+    return run.logPath || (this.logsDir ? path.join(this.logsDir, `${run.id}.log`) : '');
+  }
+
+  // run 的公共视图字段（不含 result 及其投影；publicRun / persistedRun 复用）
+  runView(r) {
     if (r.status !== 'running') this.ensureRunUsage(r);
     return {
       id: r.id,
@@ -221,7 +327,6 @@ class Orchestrator extends EventEmitter {
       pid: r.pid || null,
       startedAt: r.startedAt,
       endedAt: r.endedAt || null,
-      result: r.result || '',
       error: r.error || '',
       source: r.source || null,
       parentId: r.parentId || null,
@@ -239,13 +344,48 @@ class Orchestrator extends EventEmitter {
     };
   }
 
+  // 对外投影：默认精简（result 填尾部 RESULT_PREVIEW_CHARS 截断版，兼容前端 r.result.slice(-2000) 与 list_runs）。
+  // opts.full=true（/cockpit/runs?full=1|true、/cockpit/run?id=..&full=1|true、listRuns(cid,{full:true})）→ 从 logs/<runId>.result.txt 读回全量。
+  // 空 result 的已结束 run：落盘文件是单行占位说明（见 saveRunResultFile），full 读回时 result 即该说明且 resultIsPlaceholder=true；resultChars 仍为真实 result 长度（0）。
+  // logTail 默认不返回；仅 full 或 opts.logTail=true 时按“只读文件尾部”取（不整份同步读日志）。
+  publicRun(r, opts = {}) {
+    if (!r) return null;
+    const fullResult = String(r.result || '');
+    const full = !!(opts && opts.full);
+    const fileText = full ? this.readRunResultFile(r.id) : '';
+    const resultIsPlaceholder = full && this.isResultPlaceholder(fileText);
+    const result = full ? fileText || fullResult : fullResult.slice(-RESULT_PREVIEW_CHARS);
+    const hasResultFile = !!fullResult || this.resultFileExists(r.id);
+    const out = {
+      ...this.runView(r),
+      result,
+      resultPreview: fullResult.slice(-RESULT_PREVIEW_CHARS),
+      resultChars: fullResult.length,
+      // 绝对路径（与 this.logsDir 一致）；?full=1|true / list_runs full=true 走同一文件读回全量；空 result 但已落盘占位文件时也给路径
+      resultFile: hasResultFile ? this.resultFilePath(r.id) : null,
+      resultIsPlaceholder,
+      resultTruncated: !full && fullResult.length > RESULT_PREVIEW_CHARS,
+    };
+    if (full || (opts && opts.logTail === true)) {
+      out.logTail = this.readFileTail(this.runLogPath(r), RESULT_PREVIEW_CHARS);
+    }
+    return out;
+  }
+
+  // 持久化视图：state 中保留全量 result（与 P0 之前等价），不带 resultPreview/logTail 等投影字段
+  persistedRun(r) {
+    if (!r) return null;
+    return { ...this.runView(r), result: String(r.result || '') };
+  }
+
   persist() {
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       try {
-        const slim = [...this.runs.values()].map((r) => this.publicRun(r));
-        store.patch({ orchestrator: { conductorId: this.conductorId, runs: slim } });
+        // 持久化保留全量 result（persistedRun：不含 resultPreview/logTail 等投影字段，与 P0 之前 state 等价）
+        const saved = [...this.runs.values()].map((r) => this.persistedRun(r));
+        store.patch({ orchestrator: { conductorId: this.conductorId, runs: saved } });
       } catch {
         /* ignore */
       }
@@ -1214,8 +1354,9 @@ class Orchestrator extends EventEmitter {
     this.saveConductorIndex();
     const warnings = [];
     try {
-      const slim = [...this.runs.values()].map((r) => this.publicRun(r));
-      store.patch({ orchestrator: { conductorId: this.conductorId, runs: slim } });
+      // 持久化保留全量 result（与 persist() 一致，用 persistedRun 而非对外精简投影）
+      const saved = [...this.runs.values()].map((r) => this.persistedRun(r));
+      store.patch({ orchestrator: { conductorId: this.conductorId, runs: saved } });
     } catch (e) {
       warnings.push('运行记录持久化写入失败：' + String((e && e.message) || e));
     }
@@ -1637,8 +1778,8 @@ Base: ${base}
       { type: "function", function: { name: "dispatch_subagent", description: "在当前主 Agent 下、指定项目目录派发一个子 Agent 执行任务（异步，完成后按 callbackTo 回调，默认回调给当前主 Agent；子任务强制归属当前主 Agent，不能跨主 Agent）。子任务可再派生下级子任务，也可回调同一主 Agent 下的其他任务。提供 sessionId 时在该既有会话内继续执行，而不是新建。", parameters: { type: "object", properties: { project: { type: "string", description: "项目绝对路径" }, tool: { type: "string", description: "子 Agent 工具：opencode / claude / omp 等" }, prompt: { type: "string", description: "给子 Agent 的完整任务说明与验收标准" }, title: { type: "string", description: "简短标题（可选）" }, sessionId: { type: "string", description: "（可选）要恢复继续的既有 OpenCode 会话ID（ses_ 开头）；提供则在该会话内继续" }, callbackTo: { type: "string", description: "（可选）完成回调目标：conductor（主 Agent，默认）或另一个已有任务 id" } }, required: ["project", "tool", "prompt"] } } },
       { type: "function", function: { name: "get_session_info", description: "根据会话ID（ses_ 开头）查询该 OpenCode 会话的所属工程目录、标题、Todo 进度与最近消息，用于确认/继续某个既有会话（属于其他主 Agent 的会话会被隔离拒绝）。", parameters: { type: "object", properties: { id: { type: "string", description: "OpenCode 会话ID，如 ses_xxx" } }, required: ["id"] } } },
       { type: "function", function: { name: "list_targets", description: "列出可用的工程/工作区目录。", parameters: { type: "object", properties: {} } } },
-      { type: "function", function: { name: "list_runs", description: "查看当前主 Agent 下的子 Agent 运行状态（已隔离，只返回本主 Agent 自己的任务）。", parameters: { type: "object", properties: {} } } },
-      { type: "function", function: { name: "get_run_log", description: "读取当前主 Agent 下某个子 Agent 运行的日志尾部（只能读本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
+      { type: "function", function: { name: "list_runs", description: "查看当前主 Agent 下的子 Agent 运行状态（已隔离，只返回本主 Agent 自己的任务）。默认精简：result 为尾部 2000 字符预览，附 resultFile（logs/<runId>.result.txt 绝对路径）与 resultChars；传 full=true 可读回全量 result 并附带日志尾部 logTail。", parameters: { type: "object", properties: { full: { type: "boolean", description: "true 时从 logs/<runId>.result.txt 读回全量 result，并附带 logTail（日志尾部 2000 字符）" } } } } },
+      { type: "function", function: { name: "get_run_log", description: "读取当前主 Agent 下某个子 Agent 运行的日志尾部（只能读本主 Agent 自己的运行）。传 full=true 额外返回全量 result。", parameters: { type: "object", properties: { id: { type: "string" }, full: { type: "boolean", description: "true 时附带全量 result（从 logs/<runId>.result.txt 读回）" } }, required: ["id"] } } },
       { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
       { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
       { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
@@ -1735,14 +1876,23 @@ Base: ${base}
       case "list_targets":
         return { targets: this.targets() };
       case "list_runs":
-        // 隔离：只返回当前主 Agent 自己的任务
-        return { runs: this.listRuns(cid) };
+        // 隔离：只返回当前主 Agent 自己的任务；默认精简，full=true 时从 logs/<runId>.result.txt 读回全量 result
+        return { runs: this.listRuns(cid, { full: !!(args && args.full) }) };
       case "get_run_log": {
         const rid = String(args.id || '');
         const run = this.runs.get(rid);
         if (!run) return { error: "运行不存在：" + rid };
         if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法查看" };
-        return { log: this.runLog(rid) };
+        const out = { log: this.runLog(rid) };
+        if (args && args.full) {
+          // 全量 result：优先读落盘文件（logs/<runId>.result.txt），缺失时回退内存中的 run.result
+          // 空 result 的已结束 run：文件内容是单行占位说明，此时 resultIsPlaceholder=true（不当作模型输出）
+          const fileText = this.readRunResultFile(rid);
+          out.result = fileText || String(run.result || '');
+          out.resultFile = this.resultFilePath(rid) || null;
+          out.resultIsPlaceholder = this.isResultPlaceholder(fileText);
+        }
+        return out;
       }
       case "abort_run": {
         const rid = String(args.id || '');
@@ -2182,10 +2332,22 @@ Base: ${base}
               content = String(result == null ? '' : result);
             }
             if (typeof content !== 'string') content = String(content || '');
-            history.push({ role: 'tool', tool_call_id: tc.id, content });
+            // 工具结果入 history 前截断：>4000 字符 → 头1000 + 省略标记 + 尾800，全文写 logs/tool-<runId>-<序号>.log
+            let historyContent = content;
+            if (content.length > TOOL_RESULT_MAX_CHARS) {
+              run._toolResultSeq = (run._toolResultSeq || 0) + 1;
+              const relPath = `logs/tool-${run.id}-${run._toolResultSeq}.log`;
+              try {
+                fs.writeFileSync(path.join(this.logsDir, path.basename(relPath)), content, 'utf8');
+              } catch {
+                /* ignore */
+              }
+              historyContent = truncateToolResult(content, { logPath: relPath });
+            }
+            history.push({ role: 'tool', tool_call_id: tc.id, content: historyContent });
             this.saveSubagentSession(sid, history);
             if (run.status !== 'running') return;
-            log(`[tool-result] ${tc.name} → ${clipForLog(content, 1200)}`);
+            log(`[tool-result] ${tc.name} → ${clipForLog(historyContent, 1200)}`);
           }
           continue;
         }
@@ -2203,7 +2365,11 @@ Base: ${base}
         throw new Error(`子 Agent 超过最大步数上限（${maxSteps} 步）仍未完成`);
       }
       if (run.status !== 'running') return;
-      if (!finalText.trim()) throw new Error('模型返回空内容（无文本且无可用工具结果）');
+      if (!finalText.trim()) {
+        // 空输出不得标 done：置 error 并附诊断（catch 分支以 error 收尾并回调）
+        run.error = '模型返回空内容（无文本且无可用工具结果）';
+        throw new Error(`${run.error}：${this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run))}`);
+      }
       run.result = finalText;
       run.status = 'done';
       run.error = '';
@@ -2306,8 +2472,15 @@ Base: ${base}
       }
       run.sessionId = sid;
       run.result = text || run.result;
-      run.status = code === 0 ? 'done' : 'error';
+      const finalText = String(run.result || '');
+      const emptyOutput = !finalText.trim();
+      // 空输出不得标 done（空跑一律 error + 诊断）；仅退出码 0 且有最终文本才算 done
+      run.status = code === 0 && !emptyOutput ? 'done' : 'error';
       if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
+      if (emptyOutput) {
+        const diag = this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run));
+        run.error = `${run.error ? run.error + '；' : '模型返回空内容（无文本且无可用工具结果）：'}${diag}`;
+      }
       run.endedAt = Date.now();
       this.onRunFinished(run);
     };
@@ -2375,9 +2548,16 @@ Base: ${base}
     child.stderr && child.stderr.on('data', capture);
     child.on('exit', (code) => {
       if (run.status === 'running') {
-        run.status = code === 0 ? 'done' : 'error';
+        const finalText = String(run.result || '');
+        const emptyOutput = !finalText.trim();
+        // 空输出不得标 done（空跑一律 error + 诊断）；仅退出码 0 且有文本才算 done
+        run.status = code === 0 && !emptyOutput ? 'done' : 'error';
         run.endedAt = Date.now();
         if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
+        if (emptyOutput) {
+          const diag = this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run));
+          run.error = `${run.error ? run.error + '；' : '模型返回空内容（无文本且无可用工具结果）：'}${diag}`;
+        }
       }
       this.onRunFinished(run);
     });
@@ -2446,6 +2626,13 @@ Base: ${base}
       run.endedAt = run.endedAt || Date.now();
     }
     run._callbackDispatched = true;
+    // 运行结束：result 落盘 logs/<runId>.result.txt（对外默认只回传精简预览；?full=1|true 读回全量；空 result 落盘单行占位说明）
+    // 正常/error/abort 等所有收尾路径都经 onRunFinished，故任何已结束 run 都有 result 文件（幂等覆盖写）
+    try {
+      this.saveRunResultFile(run);
+    } catch {
+      /* ignore */
+    }
     // 运行结束：从日志解析并挂载 usage（无 usage 事件保持 null）
     try {
       this.ensureRunUsage(run);
@@ -2455,6 +2642,7 @@ Base: ${base}
     this.emitRun(run);
     this.persist();
     const rawTail = String(run.result == null ? '' : run.result).slice(-2500);
+    // 空输出兜底：回调 summary 必须非空（复用 buildEmptyResultSummary：空输出诊断 + 日志摘要）
     const tail = rawTail.trim() ? rawTail : this.buildEmptyResultSummary(run);
     const summary = `[子Agent完成] run=${run.id}｜父任务=${run.parentId || '主 Agent'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}｜会话=${run.sessionId || '(无)'}\n结果摘要：\n${tail}`;
     const targets = Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
@@ -2617,7 +2805,11 @@ Base: ${base}
         process.kill(run.pid, 0);
       } catch {
         if (run.status === 'running') {
-          run.status = 'done';
+          // 进程已消失且没有完成信号：不得当成功（done），标 error 并附空跑诊断
+          run.status = 'error';
+          run.error =
+            run.error ||
+            `子进程已消失且无完成信号（pid=${run.pid}）：${this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run))}`;
           run.endedAt = run.endedAt || Date.now();
           this.onRunFinished(run);
         }
@@ -2675,24 +2867,23 @@ Base: ${base}
     }
   }
 
-  listRuns(conductorId) {
+  listRuns(conductorId, opts = {}) {
     const want = conductorId ? String(conductorId) : '';
     return [...this.runs.values()]
       .filter((r) => !want || String(r.conductorId || 'conductor') === want)
       .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
-      .map((r) => this.publicRun(r));
+      .map((r) => this.publicRun(r, opts));
   }
 
   runLog(id) {
     const run = this.runs.get(id);
     if (!run) return '';
-    if (run.logPath) {
-      try {
-        const buf = fs.readFileSync(run.logPath, 'utf8');
-        return buf.slice(-MAX_TAIL);
-      } catch {
-        /* ignore */
-      }
+    const p = this.runLogPath(run);
+    if (p) {
+      // 只读日志尾部（最多 MAX_TAIL 字符），不再整份同步读
+      const tail = this.readFileTail(p, MAX_TAIL);
+      if (tail) return tail;
+      if (fs.existsSync(p)) return '';
     }
     return run.result || '';
   }
@@ -2807,14 +2998,18 @@ Base: ${base}
         return send(200, { ok: true, targets: this.targets() });
       }
       if (req.method === 'GET' && url.pathname === '/cockpit/runs') {
-        return send(200, { ok: true, runs: this.listRuns(cid), conductorId: cid });
+        // 默认精简版（result 为尾部预览）；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量
+        const full = isTruthyQuery(url.searchParams.get('full'));
+        return send(200, { ok: true, runs: this.listRuns(cid, { full }), conductorId: cid });
       }
       if (req.method === 'GET' && url.pathname === '/cockpit/run') {
         const id = url.searchParams.get('id') || '';
         const run = this.runs.get(id);
         if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
         if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他主 Agent，已隔离' });
-        const publicRun = this.publicRun(run);
+        // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
+        const full = isTruthyQuery(url.searchParams.get('full'));
+        const publicRun = this.publicRun(run, { full });
         return send(200, { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun });
       }
       if (req.method === 'POST' && url.pathname === '/cockpit/dispatch') {
@@ -2901,6 +3096,18 @@ function detectLang(s) {
   if (/[\u3040-\u30ff]/.test(t)) return '日语';
   if (/[\uac00-\ud7af]/.test(t)) return '韩语';
   return '英文';
+}
+
+// 工具结果入 history 前的截断（纯函数）：<= TOOL_RESULT_MAX_CHARS 原样返回；
+// 超阈值时保留头 TOOL_RESULT_HEAD_CHARS + 尾 TOOL_RESULT_TAIL_CHARS，中间给出省略标记与全文日志路径
+function truncateToolResult(text, opts = {}) {
+  const head = Number.isFinite(opts.head) ? opts.head : TOOL_RESULT_HEAD_CHARS;
+  const tail = Number.isFinite(opts.tail) ? opts.tail : TOOL_RESULT_TAIL_CHARS;
+  const logPath = String(opts.logPath || '(未落盘)');
+  const s = String(text == null ? '' : text);
+  if (s.length <= TOOL_RESULT_MAX_CHARS) return s;
+  const omitted = Math.max(0, s.length - head - tail);
+  return `${s.slice(0, head)}\n…[省略 ${omitted} 字符，全文见 ${logPath}]\n${tail > 0 ? s.slice(-tail) : ''}`;
 }
 
 function clipForLog(v, max) {
