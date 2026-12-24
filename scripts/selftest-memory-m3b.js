@@ -63,7 +63,7 @@ function readHits(memDir) {
   ok('正例「别忘了…」命中', bridge.detectEmphasis('别忘了保留旧接口兼容').length === 1);
   ok('正例「一定要…」命中', bridge.detectEmphasis('今天一定要跑完整测试').length === 1);
   ok('正例「反复强调 + 多句」命中 ≤3 条',
-    bridge.detectEmphasis('反复强调：a 字段不能删。一定要跑测试。切记不要提交。必须检查目录。').length <= 3 &&
+    bridge.detectEmphasis('反复强调：a 字段不能删。一定要跑测试。切记不要提交。务必检查目录。').length === 3 &&
     bridge.detectEmphasis('反复强调：a 字段不能删。一定要跑测试。').length === 2);
   ok('反例：普通消息不命中', bridge.detectEmphasis('看看检查单模板改造的进度如何').length === 0);
   ok('反例：空/空白消息不命中', bridge.detectEmphasis('  \n ').length === 0 && bridge.detectEmphasis(null).length === 0);
@@ -72,6 +72,15 @@ function readHits(memDir) {
   ok('超长强调句截断到 ≤200 字符', dLong.length === 1 && dLong[0].text.length <= 200, 'len=' + dLong[0].text.length);
   ok('opts 关键词覆盖（自定义词表替换默认词表）',
     bridge.detectEmphasis('请务必核对目录', ['务必']).length === 1 && bridge.detectEmphasis('记住：核对目录', ['务必']).length === 0);
+  // 修复 2（收紧词表）：移除过宽的「必须/重点」，保留专指强调词
+  ok('词表收紧：EMPHASIS_KEYWORDS 不含「必须/重点」，保留专指词',
+    !bridge.EMPHASIS_KEYWORDS.includes('必须') && !bridge.EMPHASIS_KEYWORDS.includes('重点') &&
+    ['记住', '一定要', '务必', '反复强调'].every((k) => bridge.EMPHASIS_KEYWORDS.includes(k)),
+    bridge.EMPHASIS_KEYWORDS.join('/'));
+  ok('反例（收紧）：普通约束句「这条必须做」「重点是性能」不触发强调',
+    bridge.detectEmphasis('这条必须做').length === 0 &&
+    bridge.detectEmphasis('重点是性能').length === 0 &&
+    bridge.detectEmphasis('必须保证全部通过。重点是退出码为 0').length === 0);
 
   // ================= 2. emphasisActivation（store 层 + 降级 + 隔离） =================
   console.log('\n=== 2. memory-integration.emphasisActivation ===');
@@ -218,6 +227,45 @@ function readHits(memDir) {
   await orch.directTurn(conductor3, '继续看一下检查单模板改造的进度', 'cn_test2', () => {}, [], '', []);
   const emHit2 = readHits(path.join(cDir3, 'memory')).filter((h) => h && h.type === 'emphasis');
   ok('directTurn：无强调词消息不产生 emphasis 记录', emHit2.length === emCountBefore, `emphasis hits ${emCountBefore}→${emHit2.length}`);
+
+  // 修复 1：强调只做「等级提升」，不再把 emphasis 块并入 turnActivation（同一 fragmentId 不重复注入）
+  const cid4 = 'cond_e2e_dedup';
+  const cDir4 = path.join(tmpRoot, 'c', cid4);
+  const conductor4 = { id: cid4, name: 'e2e-dedup', messages: [], memory: { schema: 1, folded: 0, faded: 0, entries: [], updatedAt: 0 } };
+  orch.conductors.set(cid4, conductor4);
+  orch.conductorId = cid4;
+  const mem4 = orch.memoryFor(cid4);
+  mem4.recordTask({ id: 'run_d2', project: pa, title: '检查单模板改造 去重', prompt: '目标：检查单模板改造\n只允许修改 comac-web 目录' });
+  const st4 = mem4._store();
+  const L0b = st4.getFragmentByTaskId('run_d2').stats.level;
+  const activations = [];
+  const origBuildCtx = orch.buildModelContext;
+  const origGetSettings = llmMod.getSettings;
+  const origStreamChat = llmMod.streamChat;
+  orch.buildModelContext = function (c, act) {
+    activations.push(String(act || ''));
+    return [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }];
+  };
+  llmMod.getSettings = () => ({ provider: 'mock', model: 'mock' });
+  llmMod.streamChat = async () => ({ text: 'ok', toolCalls: [] });
+  try {
+    await orch.directTurn(conductor4, '记住：只允许修改 comac-web 目录', 'cn_test3', () => {}, [], '', []);
+  } finally {
+    orch.buildModelContext = origBuildCtx;
+    llmMod.getSettings = origGetSettings;
+    llmMod.streamChat = origStreamChat;
+    orch.conductorId = cid3;
+  }
+  const fAfter4 = st4.getFragmentByTaskId('run_d2');
+  const turnAct1 = activations[0] || '';
+  const cntD2 = turnAct1.split('frag_run_d2').length - 1;
+  ok('修复1：directTurn 的 turnActivation 中同一 fragmentId 只出现一次',
+    turnAct1.includes('[任务记忆激活]') && cntD2 === 1, `frag_run_d2 出现 ${cntD2} 次 | activationLen=${turnAct1.length}`);
+  ok('修复1：强调升级仍照常发生（emphasisCount≥1 且 level +1）',
+    fAfter4.stats.emphasisCount >= 1 && fAfter4.stats.level === Math.min(5, L0b + 1),
+    `ec=${fAfter4.stats.emphasisCount} L${L0b}→L${fAfter4.stats.level}`);
+  ok('修复1：turnActivation 不含 emphasis 专属标注（无二次注入块）',
+    !/命中方式：[^\n]*emphasis/.test(turnAct1), (turnAct1.split('\n').find((l) => l.includes('命中方式')) || '(无)').slice(0, 60));
 
   // 收尾清理
   fs.rmSync(tmpRoot, { recursive: true, force: true });

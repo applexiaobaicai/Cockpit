@@ -29,7 +29,9 @@ const BLOCK_CACHE_MAX = 32;           // 激活块文本小缓存上限（防无
 const STORE_CACHE_MAX = 16;           // 每 orchestrator 进程最多缓存的 conductor 存储器数
 const RETRIEVE_MIN_SCORE = 0.05;      // 见下方说明：池内归一化后硬性 0.8 阈值会把唯一相关碎片也滤掉
 // M3b 强调检测关键词表（文档 §3.2 只写「关键词 + 重复事实」未给词表；集中在此，opts.emphasisKeywords 可覆盖）
-const EMPHASIS_KEYWORDS = ['记住', '牢记', '切记', '别忘了', '别忘记', '不要忘了', '一定要', '必须', '务必', '反复强调', '重点'];
+// 只保留“专指强调”的词：M3b 验收收紧——移除过宽的「必须」「重点」（普通约束句如“这条必须做”“重点是性能”
+// 不算强调），避免误触发 markEmphasis 导致等级/命中虚高。
+const EMPHASIS_KEYWORDS = ['记住', '牢记', '切记', '别忘了', '别忘记', '不要忘了', '一定要', '务必', '反复强调'];
 
 // 泛词（对“相关性”没有区分度）：不进入线索，避免把无关任务当成相关碎片注入
 const STOPWORDS = new Set([

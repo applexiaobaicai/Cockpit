@@ -1636,9 +1636,12 @@ Base: ${base}
         // T2-fix：排除本轮已由回调激活的碎片（same callback → 同一碎片只计 1 次命中）
         const fromCues = mem.turnActivation(conductor, msg, { reason: 'cue', turnId: runId, excludeIds: alreadyActivated });
         if (fromCues && !turnActivation.includes(fromCues)) turnActivation = turnActivation ? turnActivation + '\n' + fromCues : fromCues;
-        // M3b：强调关键词 + 重复事实 → emphasisCount++ / level↑（写 hits.jsonl type:'emphasis'）
-        const fromEmphasis = mem.emphasisActivation(conductor, msg, { reason: 'emphasis', turnId: runId });
-        if (fromEmphasis && !turnActivation.includes(fromEmphasis)) turnActivation = turnActivation ? turnActivation + '\n' + fromEmphasis : fromEmphasis;
+        // M3b：强调只做「等级提升」——调 emphasisActivation 完成 markEmphasis
+        // （emphasisCount++ / level↑ / hits.jsonl type:'emphasis'），但**不并入** turnActivation：
+        // 同一碎片本轮已由上面的 cue 激活块注入（命中方式：cue），再拼强调块（emphasis / cue）
+        // 会让同一 fragmentId 重复注入、白耗上下文预算；`!turnActivation.includes(...)` 对两段
+        // 不同文本无效。emphasisActivation 的返回值保留给独立调用方/自测，这里仅用其升级副作用。
+        mem.emphasisActivation(conductor, msg, { reason: 'emphasis', turnId: runId });
       }
     } catch {
       /* 降级：无激活块 */
