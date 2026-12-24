@@ -699,3 +699,25 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .skills-content { width: 100%; min-height: 320px; resize: vertical; font-family: 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.55; }
 .skills-actions { display: flex; gap: 8px; align-items: center; }
 .skills-form-err { color: #ff9a9a; font-size: 11.5px; border: 1px solid rgba(239, 68, 68, .4); border-radius: 8px; padding: 6px 9px; background: rgba(239, 68, 68, .1); }
+
+/* Token 吞吐量面板（插件 token-throughput） */
+.tput-panel { display: flex; flex-direction: column; gap: 12px; }
+.tput-win-switch { display: flex; gap: 4px; align-items: center; }
+.tput-big { font-size: 30px; line-height: 1.15; }
+.tput-unit { font-size: 12px; font-weight: 500; color: var(--text2); }
+.tput-win-vals { font-size: 16px; }
+.tput-chart { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 10px 12px; }
+.tput-spark { width: 100%; height: 120px; display: block; }
+.tput-spark-axis { stroke: var(--border); stroke-width: 1; }
+.tput-spark-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tput-spark-area { fill: rgba(79, 140, 255, .16); stroke: none; }
+.tput-axis-labels { display: flex; justify-content: space-between; font-size: 10.5px; }
+.tput-table-wrap { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); overflow: auto; }
+.tput-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tput-table th { text-align: left; font-weight: 600; color: var(--text2); font-size: 11px; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tput-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tput-table tr:last-child td { border-bottom: none; }
+.tput-table .num { text-align: right; white-space: nowrap; }
+.tput-title { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tput-pill { display: inline-block; padding: 1px 7px; border-radius: 8px; font-size: 10.5px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); white-space: nowrap; }
+.tput-pill.running { color: var(--accent); border-color: var(--accent); }

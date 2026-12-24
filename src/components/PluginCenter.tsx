@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import SchedulerPanel from './SchedulerPanel';
 import UsageStatsPanel from './UsageStatsPanel';
+import TokenThroughputPanel from './TokenThroughputPanel';
 
 const api = () => window.devdeck;
 
 const PANEL_COMPONENTS: Record<string, ComponentType<{ toast?: (msg: string, err?: boolean) => void }>> = {
   scheduler: SchedulerPanel,
   'usage-stats': UsageStatsPanel,
+  'token-throughput': TokenThroughputPanel,
 };
 
 interface PluginInfo {
