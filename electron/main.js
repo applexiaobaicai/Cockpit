@@ -498,7 +498,11 @@ function wire() {
   h('orchestrator:ensure', () => orchestrator.ensure());
   h('orchestrator:runs', () => orchestrator.listRuns());
   h('orchestrator:dispatch', (opts) => orchestrator.dispatch(opts));
-  h('orchestrator:abort', (id) => orchestrator.abortRun(id));
+  // 注意：orchestrator:abort 默认单 run（不传 cascade 或非 true 时走 abortRun），显式传 cascade:true 才递归中止整棵子树
+  //（与 HTTP POST /cockpit/abort 的默认相反：后者默认级联，只中止单个 run 需 cascade:false）。
+  // orchestrator:abortConductor 则中止该主 Agent 名下全部运行中的 run（静默，不回调主 Agent）。
+  h('orchestrator:abort', (id, opts) => (opts && opts.cascade ? orchestrator.abortRunTree(id, opts) : orchestrator.abortRun(id, opts)));
+  h('orchestrator:abortConductor', (conductorId, opts) => orchestrator.abortConductorRuns(conductorId, opts));
   h('orchestrator:log', (id) => orchestrator.runLog(id));
   h('orchestrator:targets', () => orchestrator.targets());
   h('orchestrator:ingest', (input) => orchestrator.ingestTask(input));

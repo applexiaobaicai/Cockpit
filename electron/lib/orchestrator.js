@@ -40,6 +40,8 @@ const MAX_TAIL = 8000;
 const CHECK_INTERVAL = 3000;
 const MAX_TASK_DEPTH = 6;
 const MAX_WAKE_CHAIN = 10;
+// 子树收集深度上限（异常数据兜底；visited Set 已防循环引用）
+const MAX_RUN_TREE_DEPTH = 32;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
 // 上下文压缩（“舍远取近”，类似人类记忆）：
 // - 原始会话/tool 记录完整保留，不设范围上限（messages.json / 内存 / 工具调用轮数均不截断）
@@ -1831,7 +1833,7 @@ Base: ${base}
       { type: "function", function: { name: "list_targets", description: "列出可用的工程/工作区目录。", parameters: { type: "object", properties: {} } } },
       { type: "function", function: { name: "list_runs", description: "查看当前主 Agent 下的子 Agent 运行状态（已隔离，只返回本主 Agent 自己的任务）。默认精简：result 为尾部 2000 字符预览，附 resultFile（logs/<runId>.result.txt 绝对路径）与 resultChars；传 full=true 可读回全量 result 并附带日志尾部 logTail。", parameters: { type: "object", properties: { full: { type: "boolean", description: "true 时从 logs/<runId>.result.txt 读回全量 result，并附带 logTail（日志尾部 2000 字符）" } } } } },
       { type: "function", function: { name: "get_run_log", description: "读取当前主 Agent 下某个子 Agent 运行的日志尾部（只能读本主 Agent 自己的运行）。传 full=true 额外返回全量 result。", parameters: { type: "object", properties: { id: { type: "string" }, full: { type: "boolean", description: "true 时附带全量 result（从 logs/<runId>.result.txt 读回）" } }, required: ["id"] } } },
-      { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } } },
+      { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。默认只中止该 run 自身（cascade 默认 false）；要递归中止整棵子树请显式传 cascade: true（连同其全部子孙任务一并中止，防止中止后被回调唤醒复活）。注意：HTTP POST /cockpit/abort 的默认相反（默认级联整棵子树，只中止单个 run 需传 cascade: false）。", parameters: { type: "object", properties: { id: { type: "string" }, cascade: { type: "boolean", description: "true=连同该 run 的全部子孙任务一并中止（默认 false=只中止这一个 run）" } }, required: ["id"] } } },
       { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
       { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
       { type: "function", function: { name: "recall_memory", description: "检索本主 Agent 自己的记忆碎片（只读；只查当前主 Agent，跨主 Agent 不可见），返回摘要块（≤6000 字符、最多 3 个碎片）。用于：用户提到的历史任务细节已被折叠/不在上下文里时，找回当时的约束、决策、文件、未决问题。", parameters: { type: "object", properties: { query: { type: "string", description: "用户/任务关键词：标题、关键词、项目路径或 runId" }, limit: { type: "number", description: "（可选）最多返回碎片数，默认 3，上限 3" }, budget: { type: "number", description: "（可选）返回块字符预算，默认 6000，上限 6000" } }, required: ["query"] } } },
@@ -1951,7 +1953,9 @@ Base: ${base}
         const run = this.runs.get(rid);
         if (!run) return { error: "运行不存在：" + rid };
         if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法中止" };
-        return { aborted: await this.abortRun(rid) };
+        // 默认保持既有单 run 语义（不传 cascade 行为不变）；cascade=true 才级联中止其全部子孙
+        if (!(args && args.cascade === true)) return { aborted: await this.abortRun(rid, { reason: '主 Agent 主动中止' }) };
+        return await this.abortRunTree(rid, { conductorId: cid, reason: '主 Agent 主动中止' });
       }
       case "ingest_task":
         return await this.ingestTask(args.input || "");
@@ -2092,7 +2096,7 @@ Base: ${base}
     const q = token ? 'token=' + encodeURIComponent(token) : '';
     const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
     const parent = run.parentId || '主 Agent';
-    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
+    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n- 中止自己派生的任务（默认级联其全部子孙；body 传 "cascade":false 只中止该 run）：curl -s -X POST "${u('/cockpit/abort')}" -H 'content-type: application/json' -d '{"id":"<runId>"}'\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
   }
 
   async dispatch({ project, tool, prompt, title, source, sessionId, parentId, parentRunId, callbackTo, callbackTarget, depthOverride, wakeDepth, conductorId } = {}) {
@@ -2733,6 +2737,14 @@ Base: ${base}
     }
     this.emitRun(run);
     this.persist();
+    if (run.cascadeAbort) {
+      // 被级联/静默中止的子孙：不再回调父任务或主 Agent，避免唤醒已中止的祖先（也避免"中止后复活"）
+      const cbTargets =
+        Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
+      this.appendRunLog(run, `[abort] 级联中止，跳过完成回调（targets=${cbTargets.join(',') || '-'}）`);
+      if (!this.hasRunning()) this.stopChecker();
+      return;
+    }
     const rawTail = String(run.result == null ? '' : run.result).slice(-2500);
     // 空输出兜底：回调 summary 必须非空（复用 buildEmptyResultSummary：空输出诊断 + 日志摘要）
     const tail = rawTail.trim() ? rawTail : this.buildEmptyResultSummary(run);
@@ -2787,6 +2799,24 @@ Base: ${base}
     if (ownerCid && String(targetRun.conductorId || 'conductor') !== ownerCid) {
       return { ok: false, error: '回调目标不属于同一主 Agent，已隔离' };
     }
+    if (targetRun.status === 'aborted') {
+      // 已中止任务不得被任何回调唤醒（含手动 curl / 已完成子孙的回调），防"中止后复活"
+      const dropped = {
+        id: 'cb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        from: fromId,
+        target: targetRun.id,
+        kind: opts.kind || 'callback',
+        text: clean.slice(-2000),
+        ts: Date.now(),
+        woken: true,
+        wakeRunId: null,
+        error: '目标任务已中止，回调丢弃',
+      };
+      targetRun.callbacks = [...(targetRun.callbacks || []), dropped].slice(-50);
+      this.emitRun(targetRun);
+      this.persist();
+      return { ok: false, queued: false, target: targetRun.id, error: '目标任务已中止，回调丢弃' };
+    }
     const ev = {
       id: 'cb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
       from: fromId,
@@ -2823,6 +2853,22 @@ Base: ${base}
 
   flushPendingCallbacks(run) {
     if (!run || run.status === 'running') return;
+    if (run.status === 'aborted') {
+      // 已中止：pending 回调一律不投递（避免 onRunFinished/abortRun 之后立刻被唤醒）
+      let dirty = false;
+      for (const e of run.callbacks || []) {
+        if (!e.woken) {
+          e.woken = true;
+          e.error = '目标任务已中止，回调未投递';
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        this.emitRun(run);
+        this.persist();
+      }
+      return;
+    }
     const pending = (run.callbacks || []).filter((e) => !e.woken);
     if (!pending.length) return;
     const batch = pending.slice(-10);
@@ -2850,6 +2896,7 @@ Base: ${base}
   }
 
   async wakeTaskWithCallback(targetRun, events) {
+    if (targetRun && targetRun.status === 'aborted') throw new Error('目标任务已中止，不再唤醒');
     const wakeDepth = (targetRun.wakeDepth || 0) + 1;
     if (wakeDepth > MAX_WAKE_CHAIN) {
       const msg = `[任务回调链超过上限] 任务 ${targetRun.id}（${targetRun.title}）连续回调唤醒 ${wakeDepth - 1} 次，已停止续跑；请主 Agent 人工核对。`;
@@ -2925,11 +2972,96 @@ Base: ${base}
     if (!this.hasRunning()) this.stopChecker();
   }
 
-  async abortRun(id) {
+  // 按 parentId 递归收集子孙 run id（只在本主 Agent conductorId 内，禁止跨主 Agent）
+  // 注意：不能用 rootId —— rootId 写入的是 conductorId（dispatch 里），不区分子树
+  descendantRunIds(id) {
+    const root = this.runs.get(id);
+    if (!root) return [];
+    const cid = String(root.conductorId || 'conductor');
+    const seen = new Set([String(root.id)]); // 循环引用保护（parentId 互指/自指都不会死循环）
+    const out = [];
+    let frontier = [String(root.id)];
+    let level = 0;
+    while (frontier.length && level < MAX_RUN_TREE_DEPTH) {
+      level += 1;
+      const next = [];
+      for (const cur of frontier) {
+        for (const r of this.runs.values()) {
+          if (!r || !r.id || seen.has(String(r.id))) continue;
+          if (String(r.conductorId || 'conductor') !== cid) continue; // 安全闸：跨主 Agent 的 run 一律不收
+          if (r.parentId && String(r.parentId) === cur) {
+            seen.add(String(r.id));
+            out.push(String(r.id));
+            next.push(String(r.id));
+          }
+        }
+      }
+      frontier = next;
+    }
+    return out;
+  }
+
+  // 级联中止：收子树 → 自底向上（depth 降序）逐个中止 → 子孙不再回调（防"中止后复活"）
+  async abortRunTree(id, opts = {}) {
+    const root = this.runs.get(id);
+    if (!root) return { ok: false, error: '运行不存在：' + id };
+    const cid = String(root.conductorId || 'conductor');
+    if (opts.conductorId && String(opts.conductorId) !== cid) {
+      return { ok: false, error: '该运行属于其他主 Agent，已隔离，无法中止' };
+    }
+    const members = [root.id, ...this.descendantRunIds(root.id)]
+      .map((x) => this.runs.get(x))
+      .filter(Boolean)
+      .sort((a, b) => (b.depth || 0) - (a.depth || 0));
+    const aborted = [];
+    const skipped = [];
+    for (const r of members) {
+      // 安全闸：只中止 running 的 run，已完成（done/aborted/error/interrupted）一律不动
+      if (r.status !== 'running') {
+        skipped.push({ id: r.id, status: r.status });
+        continue;
+      }
+      const ok = await this.abortRun(r.id, {
+        reason: opts.reason || '级联中止',
+        cascadeFrom: r.id === root.id ? null : root.id,
+      });
+      if (ok) aborted.push(r.id);
+      else skipped.push({ id: r.id, status: r.status });
+    }
+    return { ok: true, root: root.id, aborted, skipped, descendants: members.length - 1 };
+  }
+
+  // 独立入口（不混进 abort_run 默认行为）：中止某主 Agent 名下全部运行中的 run
+  // 全部按静默中止（silent）处理：不回调主 Agent，避免中止后又被回调唤醒继续派发
+  async abortConductorRuns(conductorId, opts = {}) {
+    const cid = String(conductorId || opts.conductorId || '').trim();
+    if (!cid) return { ok: false, error: '缺少 conductorId' };
+    const targets = [...this.runs.values()]
+      .filter((r) => String(r.conductorId || 'conductor') === cid && r.status === 'running')
+      .sort((a, b) => (b.depth || 0) - (a.depth || 0));
+    const aborted = [];
+    const skipped = [];
+    for (const r of targets) {
+      if (r.status !== 'running') {
+        skipped.push({ id: r.id, status: r.status });
+        continue;
+      }
+      const ok = await this.abortRun(r.id, { reason: opts.reason || '主 Agent 全部中止', silent: true });
+      if (ok) aborted.push(r.id);
+      else skipped.push({ id: r.id, status: r.status });
+    }
+    return { ok: true, conductorId: cid, aborted, skipped, count: aborted.length };
+  }
+
+  async abortRun(id, opts = {}) {
     const run = this.runs.get(id);
     if (!run) return false;
     if (run.status !== 'running') return false;
     try {
+      this.appendRunLog(
+        run,
+        `[abort] 运行被中止${opts.cascadeFrom ? '（级联自 ' + opts.cascadeFrom + '）' : ''}${opts.reason ? '：' + opts.reason : ''}`,
+      );
       if (run.abortController) {
         try {
           run.abortController.abort();
@@ -2967,6 +3099,16 @@ Base: ${base}
       }
       run.status = 'aborted';
       run.endedAt = Date.now();
+      // 级联/静默中止标记：onRunFinished 据此跳过完成回调，避免唤醒已中止的父任务/主 Agent（防"中止后复活"）
+      if (opts.cascadeFrom || opts.silent) run.cascadeAbort = true;
+      if (opts.reason) run.error = run.error || String(opts.reason);
+      // 清 pending 回调：中止后不得被已排队的子任务回调唤醒
+      for (const ev of run.callbacks || []) {
+        if (!ev.woken) {
+          ev.woken = true;
+          ev.error = '目标任务已中止，回调未投递';
+        }
+      }
       this.onRunFinished(run);
       return true;
     } catch {
@@ -3118,6 +3260,21 @@ Base: ${base}
         const full = isTruthyQuery(url.searchParams.get('full'));
         const publicRun = this.publicRun(run, { full });
         return send(200, { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun });
+      }
+      // POST /cockpit/abort：默认级联整棵子树（仅当显式传 {"cascade": false} 才只中止该单个 run）；
+      // 注意与主 Agent 工具 abort_run 的默认相反（abort_run 默认单 run，需 cascade:true 才级联）。
+      if (req.method === 'POST' && url.pathname === '/cockpit/abort') {
+        const body = await this.readBody(req);
+        const id = String(body.id || body.runId || '').trim();
+        if (!id) return send(400, { ok: false, error: '缺少 id（运行 id）' });
+        const run = this.runs.get(id);
+        if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
+        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他主 Agent，已隔离' });
+        const r =
+          body.cascade === false
+            ? { ok: await this.abortRun(id, { reason: '总线中止' }) }
+            : await this.abortRunTree(id, { conductorId: cid, reason: '总线中止' });
+        return send(r && r.ok !== false ? 200 : 400, r);
       }
       if (req.method === 'POST' && url.pathname === '/cockpit/dispatch') {
         const body = await this.readBody(req);

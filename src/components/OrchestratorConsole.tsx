@@ -1369,11 +1369,94 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     [loadMessages, scheduleScrollBottom, toast]
   );
 
+  // 单 run 中止（既有语义不变：只中止这一个 run）
   const abort = async (id: string) => {
     try {
       await api().orchestrator.abort(id);
     } catch {
       /* ignore */
+    }
+  };
+
+  // 级联收集子孙 run（与后端 descendantRunIds 同规则：只在本主 Agent 内、visited 防循环、深度上限 32）
+  const descendantRunsOf = (id: string, scope: Run[]): Run[] => {
+    const out: Run[] = [];
+    const seen = new Set<string>([id]);
+    let frontier = [id];
+    let level = 0;
+    while (frontier.length && level < 32) {
+      level += 1;
+      const next: string[] = [];
+      for (const r of scope) {
+        if (!r.parentId || seen.has(r.id)) continue;
+        if (!frontier.includes(String(r.parentId))) continue;
+        seen.add(r.id);
+        out.push(r);
+        next.push(r.id);
+      }
+      frontier = next;
+    }
+    return out;
+  };
+  const runningKidsOf = (id: string, scope: Run[]) =>
+    descendantRunsOf(id, scope).filter((x) => x.status === 'running').length;
+
+  // 中止整棵树：中止该 run 及其全部子孙（带确认 + 运行中计数；已完成的不改写）
+  const abortTree = async (r: Run) => {
+    const scope = runs.filter((x) => (x.conductorId || 'conductor') === (r.conductorId || 'conductor'));
+    const kids = descendantRunsOf(r.id, scope);
+    const runningKids = kids.filter((x) => x.status === 'running').length;
+    const endedKids = kids.length - runningKids;
+    const msg =
+      `中止「${r.title}」及其全部子孙任务？\n\n` +
+      `· 将中止：本任务 + 子孙中运行中的 ${runningKids} 个（共 ${1 + runningKids} 个运行中）\n` +
+      `· 不动：已结束（完成/已中止/出错）的 ${endedKids} 个\n` +
+      `· 被级联中止的子孙不会再回调，也不会自动重启`;
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await api().orchestrator.abort(r.id, { cascade: true, reason: '用户中止整棵树' });
+      if (res && res.ok === false) {
+        toast('中止失败：' + (res.error || ''), true);
+        return;
+      }
+      const n = res && Array.isArray(res.aborted) ? res.aborted.length : 1;
+      toast(`已中止 ${n} 个运行中的任务（含其子树）`);
+    } catch (e: any) {
+      toast('中止失败：' + (e?.message || e), true);
+    }
+  };
+
+  // 中止某主 Agent 下全部运行中的子任务（带确认 + 运行中计数）
+  const abortConductor = async (c: ConductorInfo, e: any) => {
+    try {
+      e?.stopPropagation?.();
+    } catch {
+      /* ignore */
+    }
+    const runningRuns = runs.filter((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running');
+    if (!runningRuns.length) {
+      toast('该主 Agent 没有运行中的子任务', true);
+      return;
+    }
+    if (typeof api()?.orchestrator?.abortConductor !== 'function') {
+      toast('中止全部子任务需重启 Cockpit 后生效（主进程新增了该接口）：请完整退出并重启', true);
+      return;
+    }
+    const msg =
+      `中止主 Agent「${c.name}」下全部运行中的子任务（${runningRuns.length} 个）？\n\n` +
+      `· 其子孙 run 一并中止\n` +
+      `· 已结束（完成/已中止/出错）的任务不受影响\n` +
+      `· 被中止的任务不会回调唤醒、不会自动重启`;
+    if (!window.confirm(msg)) return;
+    try {
+      const res = await api().orchestrator.abortConductor(c.id, { reason: '用户中止本主 Agent 全部子任务' });
+      if (res && res.ok === false) {
+        toast('中止失败：' + (res.error || ''), true);
+        return;
+      }
+      toast(`已中止 ${(res && (res.count ?? (res.aborted || []).length)) || 0} 个运行中的子任务`);
+    } catch (err: any) {
+      toast('中止失败：' + (err?.message || err), true);
     }
   };
 
@@ -1746,6 +1829,15 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                         {' · '}最近活跃 {lastActive ? new Date(lastActive).toLocaleString() : '—'}
                       </div>
                     </div>
+                    {cRunning > 0 && (
+                      <button
+                        className="btn small danger orch-del"
+                        title={`中止该主 Agent 下全部运行中的子任务（${cRunning} 个）及其子树`}
+                        onClick={(e) => abortConductor(c, e)}
+                      >
+                        中止全部({cRunning})
+                      </button>
+                    )}
                     {conductors.length > 1 && (
                       <>
                         <button
@@ -1840,6 +1932,19 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
         <div className="card orch-board">
           <h3>
             子 Agent 看板 <span className="muted">（{myRuns.length}）</span>
+            {running.length > 0 && (
+              <button
+                className="btn small danger"
+                style={{ marginLeft: 8 }}
+                title={`中止当前主 Agent 下全部运行中的子任务（${running.length} 个）及其子树`}
+                onClick={() => {
+                  const c = conductors.find((x) => x.id === (activeCid || conductors[0]?.id));
+                  if (c) abortConductor(c, null);
+                }}
+              >
+                中止本次全部子任务({running.length})
+              </button>
+            )}
           </h3>
           {aggUsage && (
             <div className="orch-usage orch-usage-summary" title={`汇总 ${aggUsage.count}/${myRuns.length} 个带用量的子 Agent 运行`}>
@@ -1860,6 +1965,16 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                 {r.status === 'running' && (
                   <button className="btn small danger" onClick={() => abort(r.id)}>
                     中止
+                  </button>
+                )}
+                {r.status === 'running' && (
+                  <button
+                    className="btn small danger"
+                    title={`中止该任务及其全部子孙任务（子孙中运行中 ${runningKidsOf(r.id, myRuns)} 个；已完成的不受影响）`}
+                    onClick={() => abortTree(r)}
+                  >
+                    中止整棵树
+                    {runningKidsOf(r.id, myRuns) > 0 ? ` (+${runningKidsOf(r.id, myRuns)})` : ''}
                   </button>
                 )}
                 <button className="btn small" onClick={() => openLog(r.id)}>
