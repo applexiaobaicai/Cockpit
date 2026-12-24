@@ -11,6 +11,7 @@ const llm = require('./llm');
 const attach = require('./attachments');
 const usageParser = require('./usage');
 const skills = require('./skills');
+const memoryBridge = require('./memory-integration');
 const agentTools = require('./agent-tools');
 
 /**
@@ -103,6 +104,7 @@ class Orchestrator extends EventEmitter {
     this.readyFlag = false;
     this.chatFile = '';
     this.activeTurnImages = null;
+    this.memory = memoryBridge.createManager();
   }
 
   init(opts = {}) {
@@ -582,6 +584,19 @@ class Orchestrator extends EventEmitter {
     return path.join(this.conductorsDir, String(id || ''));
   }
 
+  // 记忆碎片接入层（T2）：按 conductorId 隔离到自己的 <conductorDir>/memory/；
+  // 集成层吞掉一切异常并退回“无记忆”，绝不阻塞派发/回调链路
+  memoryFor(cid) {
+    try {
+      const id = String(cid || this.conductorId || '').trim();
+      if (!id || !this.conductorsDir) return null;
+      if (!this.memory) this.memory = memoryBridge.createManager();
+      return this.memory.forConductor(this.conductorDir(id), id);
+    } catch {
+      return null;
+    }
+  }
+
   conductorHistoryFile(id) {
     return path.join(this.conductorDir(id), 'messages.json');
   }
@@ -842,7 +857,7 @@ class Orchestrator extends EventEmitter {
   // 构造发给模型的上下文：近景（最近对话的模型视图）+ 远景（长期记忆压缩摘要）
   // - 原始会话 / 工具结果完整保留，不截断、不删改
   // - 发给模型前做“舍远取近”压缩：旧回合折叠进长期记忆；当前回合里超大工具结果/回复做视图级压缩
-  buildModelContext(c) {
+  buildModelContext(c, activationBlock = '') {
     const raw = Array.isArray(c && c.messages) ? c.messages : [];
     const full = raw.filter((m) => m && m.role !== 'system');
     if (!c.memory) c.memory = emptyConductorMemory();
@@ -921,7 +936,19 @@ class Orchestrator extends EventEmitter {
     if (memText) sysParts.push(memText);
     if (skillsText) sysParts.push('## Skills\n\n' + skillsText);
     const system = { role: 'system', content: sysParts.join('\n\n') };
-    return [system, ...recentViews];
+    const outViews = Array.isArray(recentViews) ? recentViews.slice() : [];
+    if (activationBlock) {
+      // 激活块按文档 §5 插在触发本次回复的最新 user 消息之前；只在请求里存在，不写回 messages.json
+      let at = outViews.length;
+      for (let i = outViews.length - 1; i >= 0; i--) {
+        if (outViews[i] && outViews[i].role === 'user') { at = i; break; }
+      }
+      outViews.splice(at, 0, {
+        role: 'user',
+        content: String(activationBlock).slice(0, memoryBridge.ACTIVATION_BUDGET_CHARS),
+      });
+    }
+    return [system, ...outViews];
   }
 
   saveConductorIndex() {
@@ -1564,14 +1591,16 @@ Base: ${base}
     const cid = conductor.id;
     const runId = "cn_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5);
     const emit = (payload) => this.send("orchestrator:update", { type: "stream", runId, conductorId: cid, payload });
+    const turnActivationIn = opts && opts.activationBlock ? String(opts.activationBlock) : '';
+    const preActivatedIn = opts && Array.isArray(opts.activatedIds) ? opts.activatedIds.map(String) : [];
     conductor.chain = (conductor.chain || Promise.resolve())
-      .then(() => this.directTurn(conductor, msg, runId, emit, rawAttachments))
+      .then(() => this.directTurn(conductor, msg, runId, emit, rawAttachments, turnActivationIn, preActivatedIn))
       .catch(() => {});
     return { ok: true, conductorId: cid, runId };
   }
 
   // 直连模型回合：system + 历史 + 本条消息 → 流式；模型要求调用工具则执行并续跑
-  async directTurn(conductor, msg, runId, emit, rawAttachments = []) {
+  async directTurn(conductor, msg, runId, emit, rawAttachments = [], activationBlock = '', alreadyActivated = []) {
     emit({ kind: "start" });
     // 原始会话只保留真实消息；system（含长期记忆压缩）在发给模型时动态构造，不占用/覆盖历史
     const history = conductor.messages || (conductor.messages = []);
@@ -1595,6 +1624,19 @@ Base: ${base}
     }
     history.push({ role: "user", content: userContent });
     this.saveConductorHistory(conductor);
+    // 记忆碎片（T2）：本轮激活块 = 回调激活 + 用户消息线索检索；只作为本次请求的临时消息，
+    // 不写入 messages.json / 长期记忆；无相关碎片则不注入（不塞全量上下文）
+    let turnActivation = String(activationBlock || '');
+    try {
+      const mem = this.memoryFor(conductor.id);
+      if (mem) {
+        // T2-fix：排除本轮已由回调激活的碎片（same callback → 同一碎片只计 1 次命中）
+        const fromCues = mem.turnActivation(conductor, msg, { reason: 'cue', turnId: runId, excludeIds: alreadyActivated });
+        if (fromCues && !turnActivation.includes(fromCues)) turnActivation = turnActivation ? turnActivation + '\n' + fromCues : fromCues;
+      }
+    } catch {
+      /* 降级：无激活块 */
+    }
     const settings = llm.getSettings();
     if (!settings) {
       emit({ kind: "error", error: "未配置模型 API，请先到「模型设置」配置" });
@@ -1616,7 +1658,7 @@ Base: ${base}
         const callStream = () =>
           llm.streamChat({
             settings,
-            messages: this.expandMessagesForModel(this.buildModelContext(conductor)),
+            messages: this.expandMessagesForModel(this.buildModelContext(conductor, turnActivation)),
             tools,
             onDelta: (d) => {
               gotProgress = true;
@@ -2135,7 +2177,29 @@ Base: ${base}
     } catch {
       coreSkills = '';
     }
-    run.execPrompt = txt + (coreSkills ? '\n\n---\n## Skills\n\n' + coreSkills : '') + this.taskProtocol(run);
+    // 记忆碎片（T2）：新任务建碎片（续跑/回调唤醒只挂靠原碎片，不重复建）；
+    // 上下文注入改为按任务相关性甄别出的激活块（project / runId / 标题关键词级匹配，
+    // ≤6000 字符、最多 3 个碎片），不再把主 Agent 全量内容塞给子任务
+    let activationBlock = '';
+    let isResumeRun = false;
+    try {
+      const mem = this.memoryFor(cid);
+      if (mem) {
+        isResumeRun = !!(source === 'callback' && parent && (parent.fragmentTaskId || parent.fragmentId));
+        if (isResumeRun) mem.recordTask(run, { resumeFromTaskId: parent.fragmentTaskId || parent.fragmentId });
+        else mem.recordTask(run, { parentFragmentId: parent ? parent.fragmentId : undefined });
+        activationBlock = isResumeRun
+          ? mem.taskActivation(run, { reason: 'wake', includeOwnFragment: true })
+          : mem.taskActivation(run, { reason: 'dispatch' });
+      }
+    } catch {
+      activationBlock = '';
+    }
+    run.execPrompt =
+      txt +
+      (coreSkills ? '\n\n---\n## Skills\n\n' + coreSkills : '') +
+      (activationBlock ? '\n\n---\n' + activationBlock : '') +
+      this.taskProtocol(run);
     this.runs.set(id, run);
     this.emitRun(run);
     this.persist();
@@ -2639,6 +2703,13 @@ Base: ${base}
     } catch {
       /* ignore */
     }
+    // 记忆碎片（T2）：状态/结果/错误回写碎片（error/aborted/interrupted 无输出时写占位说明）
+    try {
+      const mem = this.memoryFor(run.conductorId);
+      if (mem) mem.recordRunResult(run);
+    } catch {
+      /* ignore */
+    }
     this.emitRun(run);
     this.persist();
     const rawTail = String(run.result == null ? '' : run.result).slice(-2500);
@@ -2671,7 +2742,22 @@ Base: ${base}
         opts.kind === 'complete'
           ? `${clean || '[子Agent完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。若要继续该任务，请用 dispatch_subagent 并带上 sessionId=${fromRun && fromRun.sessionId ? fromRun.sessionId : '<上面的会话ID>'}、project=${fromRun && fromRun.project ? fromRun.project : '<原 project>'}、tool=${fromRun && fromRun.tool ? fromRun.tool : '<原 tool>'}，不要不带 sessionId 新建会话。`
           : `[子任务回调] 来自 ${fromId}${fromRun && fromRun.parentId ? '（父任务=' + fromRun.parentId + '）' : ''}\n${clean || '(无内容)'}\n请核对并按需决定后续动作。`;
-      this.sendToConductor(msg, { conductorId: cid }).catch(() => {});
+      // 回调即激活线索：按 fromRun 命中碎片 → activate（命中升级 + hits.jsonl 埋点）→ 本轮激活块
+      // T2-fix：把本轮已激活的碎片 id 随消息传给 directTurn，供 turn 线索检索去重（一次回调只计 1 次命中）
+      let activationBlock = '';
+      let activatedIds = [];
+      try {
+        const mem = this.memoryFor(cid);
+        if (mem) {
+          const act = mem.callbackActivation(fromRun, { reason: opts.kind === 'complete' ? 'callback(complete)' : 'callback' });
+          activationBlock = (act && act.block) || '';
+          activatedIds = act && Array.isArray(act.activatedIds) ? act.activatedIds : [];
+        }
+      } catch {
+        activationBlock = '';
+        activatedIds = [];
+      }
+      this.sendToConductor(msg, { conductorId: cid, activationBlock, activatedIds }).catch(() => {});
       return { ok: true, target: 'conductor', conductorId: cid, mode: 'conductor' };
     }
     const targetRun = this.runs.get(target);
