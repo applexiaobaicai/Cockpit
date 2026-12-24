@@ -3,8 +3,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 /**
- * 子 Agent 本地工具集（与主 Agent 同源的文件/命令能力）
- * - 只暴露编码任务所需工具，不包含 dispatch_subagent 等主 Agent 编排工具
+ * 任务本地工具集（与工作同源的文件/命令能力）
+ * - 只暴露编码任务所需工具，不包含 dispatch_subagent 等工作编排工具
  * - 文件类工具强制沙箱：解析为绝对路径后必须仍位于 project 目录内（含符号链接校验）
  * - 所有错误以 { error } 形式返回，不抛出异常，便于作为 tool result 回灌模型
  */
@@ -550,7 +550,7 @@ async function execLocalTool(name, args, ctx = {}) {
       case 'webfetch':
         return await webfetchTool(a, ctx);
       default:
-        return { error: `未知工具：${name}（子 Agent 仅可使用本地工具：bash/read/write/edit/grep/glob/webfetch）` };
+        return { error: `未知工具：${name}（任务仅可使用本地工具：bash/read/write/edit/grep/glob/webfetch）` };
     }
   } catch (e) {
     return { error: String((e && e.message) || e) };

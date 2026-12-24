@@ -15,14 +15,14 @@ const memoryBridge = require('./memory-integration');
 const agentTools = require('./agent-tools');
 
 /**
- * 总控台 · 全局主 Agent 编排引擎
+ * 总控台 · 全局工作编排引擎
  *
  * 设计：
- * - 主 Agent 聊天**直连模型**（OpenAI 兼容流式 API，真正逐字），工具调用接通本地“派发总线”；
- * - 本地 HTTP 派发总线（/cockpit/*）+ 前端 UI 都能创建/查询/中止子 Agent；
- * - 子 Agent 支持多种工具：opencode（原生会话）、以及本机可用的任意 CLI agent（claude/omp/cursor/codex/pi…）；
+ * - 工作聊天**直连模型**（OpenAI 兼容流式 API，真正逐字），工具调用接通本地“派发总线”；
+ * - 本地 HTTP 派发总线（/cockpit/*）+ 前端 UI 都能创建/查询/中止任务；
+ * - 任务支持多种工具：opencode（原生会话）、以及本机可用的任意 CLI agent（claude/omp/cursor/codex/pi…）；
  * - 完成回调：OpenCode 子会话靠 /session/status 轮询判定 idle；CLI 子进程靠 exit 事件；统一由定时检查器收口。
- *   子任务完成后把“完成提示”注入主 Agent 对话，让它总结，同时把结果回写到看板。
+ *   下级任务完成后把“完成提示”注入工作对话，让它总结，同时把结果回写到看板。
  */
 
 const AGENT_LABELS = {
@@ -57,6 +57,20 @@ const RESULT_PREVIEW_CHARS = 2000; // 精简 run 的 result / resultPreview / lo
 // 布尔型查询参数解析（如 ?full=1 / ?full=true）：大小写不敏感接受 1 / true；缺省、空、0、false 等一律 false
 function isTruthyQuery(v) {
   return /^(1|true)$/i.test(String(v == null ? '' : v).trim());
+}
+// 杀 run 的 CLI 子进程：子进程以 detached 启动（独立进程组），先杀整组（连带其派生的孙进程）再兼容杀进程本身
+function killRunChild(child, signal) {
+  if (!child) return;
+  try {
+    child.kill(signal);
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (child.pid) process.kill(-child.pid, signal);
+  } catch {
+    /* ignore */
+  }
 }
 // 空 result 落盘占位前缀：已结束但 result 为空的 run 也落盘一行占位说明（内容契约见 saveRunResultFile）
 const RESULT_PLACEHOLDER_PREFIX = '【空结果占位】';
@@ -106,6 +120,9 @@ class Orchestrator extends EventEmitter {
     this.readyFlag = false;
     this.chatFile = '';
     this.activeTurnImages = null;
+    // 主 Agent（工作）当前进行中的回合：runId(cn_) -> { conductorId, ctrl, startedAt, aborted }
+    // 供 abortConductorTurn(conductorId) 随时中止该工作正在请求模型的那一轮（幂等）
+    this.activeTurns = new Map();
     this.memory = memoryBridge.createManager();
   }
 
@@ -145,7 +162,7 @@ class Orchestrator extends EventEmitter {
         }
       }
     }
-    // 清理上次实例遗留的“主 Agent 消息运行”孤儿进程
+    // 清理上次实例遗留的“工作消息运行”孤儿进程
     const pidsFile = path.join(this.root, 'conductor.pids');
     try {
       const old = String(fs.readFileSync(pidsFile, 'utf8') || '')
@@ -429,7 +446,7 @@ class Orchestrator extends EventEmitter {
     return list;
   }
 
-  // CLI 回退开关：默认关闭（子 Agent 走模型直连）；仅显式开启时才 spawn 旧 CLI 进程
+  // CLI 回退开关：默认关闭（任务走模型直连）；仅显式开启时才 spawn 旧 CLI 进程
   legacyCliEnabled() {
     if (this.opts && this.opts.legacyCli === true) return true;
     if (process.env.COCKPIT_LEGACY_CLI === '1' || process.env.COCKPIT_LEGACY_CLI === 'true') return true;
@@ -563,7 +580,7 @@ class Orchestrator extends EventEmitter {
     return out.slice(-Math.max(1, Math.min(200, Number(limit) || 60)));
   }
 
-  // ---------- 多主 Agent（conductors）----------
+  // ---------- 多工作（conductors）----------
   makeConductor(id, name, createdAt, updatedAt, order) {
     return {
       id,
@@ -580,7 +597,7 @@ class Orchestrator extends EventEmitter {
     };
   }
 
-  // 每个主 Agent 持久化到独立目录：conductors/<id>/{meta.json,messages.json}
+  // 每个工作持久化到独立目录：conductors/<id>/{meta.json,messages.json}
   // 删除时整体移入 conductors/_archive/<id>/，历史不丢失且可恢复
   conductorDir(id) {
     return path.join(this.conductorsDir, String(id || ''));
@@ -703,7 +720,7 @@ class Orchestrator extends EventEmitter {
     const list = Array.isArray(idx && idx.list)
       ? idx.list.filter((c) => c && typeof c.id === 'string' && /^[A-Za-z0-9_.-]+$/.test(c.id))
       : [];
-    // 索引丢失/过期时，从各主 Agent 独立目录的 meta.json 兜底恢复
+    // 索引丢失/过期时，从各工作独立目录的 meta.json 兜底恢复
     const seen = new Set(list.map((m) => m.id));
     try {
       for (const ent of fs.readdirSync(this.conductorsDir, { withFileTypes: true })) {
@@ -732,8 +749,8 @@ class Orchestrator extends EventEmitter {
       this.conductors.set(c.id, c);
     }
     if (!this.conductors.size) {
-      // 迁移旧版单主 Agent 历史（conductor-chat.json）为默认主 Agent（id=conductor）
-      const c = this.makeConductor('conductor', '主 Agent', Date.now(), Date.now(), 0);
+      // 迁移旧版单工作历史（conductor-chat.json）为默认工作（id=conductor）
+      const c = this.makeConductor('conductor', '工作', Date.now(), Date.now(), 0);
       try {
         const raw = JSON.parse(fs.readFileSync(this.chatFile, 'utf8'));
         const legacy = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
@@ -986,9 +1003,9 @@ class Orchestrator extends EventEmitter {
     return { activeId: this.conductorId, conductors: [...this.conductors.values()].map((c) => this.publicConductor(c)) };
   }
 
-  // 手动调整主 Agent 顺序（同时作用于顶部 tab 与历史列表），持久化到 conductors.json 与各 meta.json 的 order 字段
+  // 手动调整工作顺序（同时作用于顶部 tab 与历史列表），持久化到 conductors.json 与各 meta.json 的 order 字段
   reorderConductors(ids) {
-    if (!Array.isArray(ids)) throw new Error('顺序必须是主 Agent ID 数组');
+    if (!Array.isArray(ids)) throw new Error('顺序必须是工作 ID 数组');
     const wanted = [];
     const seen = new Set();
     for (const raw of ids) {
@@ -1021,7 +1038,7 @@ class Orchestrator extends EventEmitter {
     return first || 'conductor';
   }
 
-  // ---- 主 Agent 总线隔离令牌：每个主 Agent 独立令牌，服务端据此强制限定可见/可操作范围 ----
+  // ---- 工作总线隔离令牌：每个工作独立令牌，服务端据此强制限定可见/可操作范围 ----
   getConductorBusToken(conductorId) {
     const cid = String(conductorId || '').trim();
     if (!cid) return '';
@@ -1048,7 +1065,7 @@ class Orchestrator extends EventEmitter {
     return this.busTokenToConductor.get(t) || '';
   }
 
-  // 通过历史运行记录推断某个 OpenCode 会话归属的主 Agent 集合
+  // 通过历史运行记录推断某个 OpenCode 会话归属的工作集合
   sessionOwners(sessionId) {
     const sid = String(sessionId || '').trim();
     const owners = new Set();
@@ -1066,7 +1083,7 @@ class Orchestrator extends EventEmitter {
       const used = new Set([...this.conductors.values()].map((c) => c.name));
       let n = this.conductors.size + 1;
       do {
-        name = `主 Agent ${n++}`;
+        name = `工作 ${n++}`;
       } while (used.has(name));
     }
     const maxOrder = [...this.conductors.values()].reduce(
@@ -1083,7 +1100,7 @@ class Orchestrator extends EventEmitter {
 
   renameConductor(id, name) {
     const c = this.conductors.get(String(id || ''));
-    if (!c) throw new Error('主 Agent 不存在：' + id);
+    if (!c) throw new Error('工作不存在：' + id);
     const next = String(name || '').trim().slice(0, 60);
     if (!next) throw new Error('名称不能为空');
     c.name = next;
@@ -1143,10 +1160,10 @@ class Orchestrator extends EventEmitter {
 
   restoreConductor(id) {
     const aid = String(id || '').trim();
-    if (!aid) return { ok: false, error: '缺少主 Agent ID' };
-    if (this.conductors.has(aid)) return { ok: false, error: '主 Agent 已存在：' + aid };
+    if (!aid) return { ok: false, error: '缺少工作 ID' };
+    if (this.conductors.has(aid)) return { ok: false, error: '工作已存在：' + aid };
     const rec = this.listArchivedConductors().find((x) => x.id === aid);
-    if (!rec) return { ok: false, error: '未找到归档的主 Agent：' + aid };
+    if (!rec) return { ok: false, error: '未找到归档的工作：' + aid };
     const target = this.conductorDir(aid);
     if (fs.existsSync(target)) return { ok: false, error: '目标目录已存在：' + target };
     fs.mkdirSync(this.conductorsDir, { recursive: true });
@@ -1173,11 +1190,11 @@ class Orchestrator extends EventEmitter {
   deleteConductor(id) {
     const cid = String(id || '');
     const c = this.conductors.get(cid);
-    if (!c) return { ok: false, error: '主 Agent 不存在：' + cid };
-    if (this.conductors.size <= 1) return { ok: false, error: '至少保留一个主 Agent' };
+    if (!c) return { ok: false, error: '工作不存在：' + cid };
+    if (this.conductors.size <= 1) return { ok: false, error: '至少保留一个工作会话' };
     for (const r of this.runs.values()) {
       if (r && r.status === 'running' && String(r.conductorId || 'conductor') === cid) {
-        return { ok: false, error: '该主 Agent 有正在运行的任务，无法删除' };
+        return { ok: false, error: '该工作有正在运行的任务，无法删除' };
       }
     }
     // 不再物理删除：写入归档标记后把独立目录移入 conductors/_archive/，历史完整保留
@@ -1207,7 +1224,7 @@ class Orchestrator extends EventEmitter {
     };
   }
 
-  // 查找某主 Agent 在归档目录中的所有副本（目录名可能是 <id> 或 <id>__<ts>，以 meta.json 的 id 为准）
+  // 查找某工作在归档目录中的所有副本（目录名可能是 <id> 或 <id>__<ts>，以 meta.json 的 id 为准）
   findConductorArchiveDirs(id) {
     const cid = String(id || '');
     const base = this.conductorArchiveDir();
@@ -1231,7 +1248,7 @@ class Orchestrator extends EventEmitter {
     return out;
   }
 
-  // 收集该主 Agent 历史消息/记忆里引用的 uploads 文件（仅 uploadsDir 内的绝对路径）
+  // 收集该工作历史消息/记忆里引用的 uploads 文件（仅 uploadsDir 内的绝对路径）
   collectConductorUploadFiles(id, dirs, extraFiles) {
     const out = new Set();
     const uploadsRoot = path.resolve(this.uploadsDir || '');
@@ -1277,12 +1294,12 @@ class Orchestrator extends EventEmitter {
     return [...out];
   }
 
-  // 彻底删除主 Agent：物理删除其全部存储（不可恢复）；存在性校验 + 幂等；有运行中任务时拒绝
+  // 彻底删除工作：物理删除其全部存储（不可恢复）；存在性校验 + 幂等；有运行中任务时拒绝
   purgeConductor(id) {
     const cid = String(id || '').trim();
-    if (!cid) return { ok: false, error: '缺少主 Agent ID' };
+    if (!cid) return { ok: false, error: '缺少工作 ID' };
     if (!/^[A-Za-z0-9_.-]+$/.test(cid) || cid === '.' || cid === '..') {
-      return { ok: false, error: '非法的主 Agent ID：' + cid };
+      return { ok: false, error: '非法的工作 ID：' + cid };
     }
     const active = this.conductors.get(cid) || null;
     const activeDir = this.conductorDir(cid);
@@ -1325,15 +1342,15 @@ class Orchestrator extends EventEmitter {
       };
     }
     if (active && this.conductors.size <= 1) {
-      return { ok: false, error: '至少保留一个主 Agent，无法彻底删除最后一个' };
+      return { ok: false, error: '至少保留一个工作会话，无法彻底删除最后一个' };
     }
     const running = runList.filter((r) => r.status === 'running');
     if (running.length) {
       return {
         ok: false,
         error:
-          '该主 Agent 还有运行中的任务，请先中止后再彻底删除：' +
-          running.map((r) => `${r.id}（${r.title || r.tool || '子任务'}）`).join('、'),
+          '该工作还有运行中的任务，请先中止后再彻底删除：' +
+          running.map((r) => `${r.id}（${r.title || r.tool || '下级任务'}）`).join('、'),
       };
     }
     const uploadFiles = this.collectConductorUploadFiles(cid, [activeDir, ...archiveDirs], [legacyFile]);
@@ -1407,7 +1424,7 @@ class Orchestrator extends EventEmitter {
 
   selectConductor(id) {
     const cid = String(id || '');
-    if (!this.conductors.has(cid)) return { ok: false, error: '主 Agent 不存在：' + cid };
+    if (!this.conductors.has(cid)) return { ok: false, error: '工作不存在：' + cid };
     this.conductorId = cid;
     this.saveConductorIndex();
     this.persist();
@@ -1420,25 +1437,25 @@ class Orchestrator extends EventEmitter {
     const token = this.getConductorBusToken(cid);
     const q = token ? `token=${encodeURIComponent(token)}` : '';
     const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
-    return `# 总控台 · 全局主 Agent（Conductor）
+    return `# 总控台 · 全局工作（Conductor）
 
-你是一个“总调度 Agent”。用户会给你目标/任务源，你负责拆解任务、把子任务**派发**到对应工程目录，
-由不同的编码 Agent 工具执行，并在子任务完成回调后核对、总结、必要时继续派发。
+你是一个“总调度”（Conductor）。用户会给你目标/任务源，你负责拆解任务、把下级任务**派发**到对应工程目录，
+由不同的编码 Agent 工具执行，并在下级任务完成回调后核对、总结、必要时继续派发。
 
 ## 派发总线（本机 HTTP，用 bash 的 curl 调用）
 Base: ${base}
-本主 Agent 的隔离令牌已内嵌在下列地址参数 token 中：**下列带 token 的地址只属于当前主 Agent（${cid}），不要与其他主 Agent 混用，也不要手动改 token**。所有任务查询/派发/回调都会被强制限制在当前主 Agent 内，看不到也操作不了其他主 Agent 的任务。
+本工作的隔离令牌已内嵌在下列地址参数 token 中：**下列带 token 的地址只属于当前工作（${cid}），不要与其他工作混用，也不要手动改 token**。所有任务查询/派发/回调都会被强制限制在当前工作内，看不到也操作不了其他工作的任务。
 
 - 列出可选工程/工作区：
   curl -s "${u('/cockpit/targets')}"
-- 查看当前主 Agent 下的子 Agent 运行状态（仅限本主 Agent）：
+- 查看当前工作下的任务运行状态（仅限本工作）：
   curl -s "${u('/cockpit/runs')}"
-- 派发一个子 Agent（在项目目录 dir 中用工具 tool 执行 prompt）：
+- 派发一个任务（在项目目录 dir 中用工具 tool 执行 prompt）：
   curl -s -X POST "${u('/cockpit/dispatch')}" \\
     -H 'content-type: application/json' \\
-    -d '{"project":"/绝对/项目/路径","tool":"opencode","title":"简短标题","prompt":"给子 Agent 的完整任务说明"}'
+    -d '{"project":"/绝对/项目/路径","tool":"opencode","title":"简短标题","prompt":"给任务的完整任务说明"}'
   返回：{"id":"run_xxx", ...}。tool 可选值见 /cockpit/status 的 tools。
-- 读取一个运行日志尾部（只能读当前主 Agent 自己的运行）：
+- 读取一个运行日志尾部（只能读当前工作自己的运行）：
   curl -s "${u('/cockpit/run', 'id=run_xxx')}"
 
 ## 展示图片（控制台直接输出）
@@ -1449,12 +1466,12 @@ Base: ${base}
 - 图片会直接显示在对话流中；展示后无需在回复里重复写出路径或链接。
 
 ## 记忆（recall_memory）
-- 需要找回“之前任务被折叠掉的细节（约束/决策/文件/未决问题）”时，可调用 recall_memory（只读；只查本主 Agent 自己的记忆碎片；也可传 limit/budget）；能在当前上下文直接回答、或只是想看运行状态/日志时不要调用（用 list_runs / get_run_log），也不要指望用它查到其他主 Agent 的记忆（跨主 Agent 一律不可见）。
+- 需要找回“之前任务被折叠掉的细节（约束/决策/文件/未决问题）”时，可调用 recall_memory（只读；只查本工作自己的记忆碎片；也可传 limit/budget）；能在当前上下文直接回答、或只是想看运行状态/日志时不要调用（用 list_runs / get_run_log），也不要指望用它查到其他工作的记忆（跨工作一律不可见）。
 
 ## 富文本与图表输出（控制台已支持，直接按格式写即可渲染）
 控制台会把回复按 Markdown 富文本渲染，以下格式可直接呈现给用户，不要只说“我画了图”：
 - **Markdown**：标题、列表、表格、粗体、删除线、链接、任务列表、代码块；数学公式用 $...$ 或 $$...$$。
-- **直接输出图片**：已有图片（截图、图表、生成结果）用 show_image 工具，或直接写 ![说明](/绝对/路径/图.png)。支持 png / jpg / jpeg / gif / webp / svg / bmp / avif、http(s) 与 data:image。生成位图（matplotlib 等）可派发子 Agent 产出文件后 show_image，或直接输出 SVG / Mermaid。
+- **直接输出图片**：已有图片（截图、图表、生成结果）用 show_image 工具，或直接写 ![说明](/绝对/路径/图.png)。支持 png / jpg / jpeg / gif / webp / svg / bmp / avif、http(s) 与 data:image。生成位图（matplotlib 等）可派发任务产出文件后 show_image，或直接输出 SVG / Mermaid。
 - **UML / 流程图 / 时序图 / 状态图 / ER 图 / 思维导图**：用 \`\`\`mermaid 代码块（支持 flowchart、sequenceDiagram、classDiagram、stateDiagram-v2、erDiagram、gantt、pie、journey、mindmap、timeline、gitGraph 等）。
 - **PlantUML**：用 \`\`\`plantuml 代码块（在线渲染）；**Graphviz**：用 \`\`\`dot 或 \`\`\`graphviz 代码块。
 - **SVG 矢量图**：用 \`\`\`svg 代码块，控制台直接预览；**HTML 片段**：用 \`\`\`html 代码块，沙箱预览（脚本禁用）。
@@ -1463,19 +1480,19 @@ Base: ${base}
 
 ## 任务网络与回调
 - 你是任务网络的唯一根。顶层任务默认完成后回调你；dispatch_subagent 也支持 callbackTo 参数（传另一个任务 id 可让该任务完成后直接回调那个任务）。
-- 子任务会获得任务协作协议，可以自行派生下级子任务，也可以通过回调接口通知其他子任务或你；回调可唤醒目标任务继续处理。
-- 子任务回调到其他任务时不需要你中转；你仍会收到汇总到你这边的完成回调。
+- 下级任务会获得任务协作协议，可以自行派生下级任务，也可以通过回调接口通知其他下级任务或你；回调可唤醒目标任务继续处理。
+- 下级任务回调到其他任务时不需要你中转；你仍会收到汇总到你这边的完成回调。
 
 ## 规则
-1. 派发前先规划：把大任务拆成可独立执行、边界清晰、可验收的子任务；每个子任务尽量带“验收标准”。
+1. 派发前先规划：把大任务拆成可独立执行、边界清晰、可验收的下级任务；每个下级任务尽量带“验收标准”。
 2. project 必须是真实存在的绝对路径；不确定有哪些可用工程就先查 /cockpit/targets。
-3. 子任务完成时，系统会自动把“完成回调”注入到本会话（包含 run id、结果摘要）。收到回调后请：
+3. 下级任务完成时，系统会自动把“完成回调”注入到本会话（包含 run id、结果摘要）。收到回调后请：
    - 核对结果是否满足验收标准；
    - 必要时继续派发后续/修复任务；
    - 全部完成后，用简洁的中文向用户总结：完成了什么、改了哪些项目、遗留问题。
-4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用上面带 token 的 /cockpit/runs（只返回当前主 Agent 的任务）。
+4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用上面带 token 的 /cockpit/runs（只返回当前工作的任务）。
 5. 涉及跨项目时，分别派发到各自 project 目录，不要在一个项目里硬做另一个项目的事。
-6. 用户说 继续/接着/修复刚才那个/基于上一个任务 → 先用 list_runs（或直接取回调里的会话ID）定位原 run，用 dispatch_subagent 传 sessionId + 原 project + 原 tool；禁止不带 sessionId 重新派发。
+6. 用户说 继续/接着/修复刚才那个/基于上一个任务→ 先用 list_runs（或直接取回调里的会话ID）定位原 run，用 dispatch_subagent 传 sessionId + 原 project + 原 tool；禁止不带 sessionId 重新派发。
 
 ## 处理会话ID（ses_ 开头）
 - 用户提供 ses_ 开头的会话ID时：**先用 get_session_info 工具查询**它属于哪个工程、标题、Todo 与最近消息，再决定怎么继续。
@@ -1484,11 +1501,11 @@ Base: ${base}
 
 ## 用户附件
 - 用户消息可能带图片或文件附件：图片以多模态图片 +「【附件图片】文件名|类型|大小」提供；已提取到文本的文件以「【附件文件】文件名|类型|大小」开头「【附件结束】」结尾提供；无法提取的二进制文件以「【附件说明】」给出信息和本地路径。
-- 请把附件当作与用户文字同等的输入上下文直接理解与使用；图片可直接查看（如模型支持视觉）；需要读取更多内容时可派发子 Agent 去读本地路径。
+- 请把附件当作与用户文字同等的输入上下文直接理解与使用；图片可直接查看（如模型支持视觉）；需要读取更多内容时可派发任务去读本地路径。
 
 ## 语言铁律（最高优先级）
 - 用户用什么语言提问，你就必须用**同一种语言**回复：中文→简体中文，English→English，其他语言同理。
-- 你派发的子任务说明、回调核对、最终总结，也都使用该语言。
+- 你派发的下级任务说明、回调核对、最终总结，也都使用该语言。
 - 不要擅自切换到其他语言。
 
 ## 运行环境（重要，别臆测）
@@ -1507,12 +1524,12 @@ Base: ${base}
       const agentConfig = {
         agent: {
           conductor: {
-            description: '全局总调度主 Agent',
+            description: '全局总调度（工作）',
             mode: 'primary',
             prompt:
-              '你是全局总调度 Agent（Conductor）。\n\n' +
+              '你是全局总调度（Conductor）。\n\n' +
               '【最高优先级·语言铁律】用户用什么语言提问，你就必须用同一种语言回复：中文→简体中文，English→English，其他语言同理。' +
-              '你派发的子任务说明、回调核对、最终总结，也都使用该语言。绝不擅自切换到其他语言。\n\n' +
+              '你派发的下级任务说明、回调核对、最终总结，也都使用该语言。绝不擅自切换到其他语言。\n\n' +
               '派发协议见工作区 AGENTS.md（本地 HTTP 派发总线 + 完成回调）。\n\n' +
               '运行环境（以实际命令输出为准，不要臆测）：你的会话工作区是 ~/.cockpit/orchestrator/workspace；' +
               'bash 工具的当前目录可能是 home，涉及文件/工程一律使用绝对路径，不要依赖相对路径。你的权限已放开，可自由访问任何目录。',
@@ -1572,7 +1589,7 @@ Base: ${base}
     return this.ensuring;
   }
 
-  // ---------- 主 Agent 对话（直连模型，真逐字）----------
+  // ---------- 工作对话（直连模型，真逐字）----------
   async sendToConductor(input, opts = {}) {
     let msg = "";
     let rawAttachments = [];
@@ -1589,7 +1606,7 @@ Base: ${base}
     if (!msg && !rawAttachments.length) return;
     const wanted = String(rawCid || '').trim();
     if (wanted && !this.conductors.has(wanted)) {
-      return { ok: false, error: "主 Agent 不存在或已归档：" + wanted };
+      return { ok: false, error: "工作不存在或已归档：" + wanted };
     }
     const conductor = this.conductors.get(this.resolveConductorId(wanted));
     if (!conductor) return;
@@ -1607,6 +1624,19 @@ Base: ${base}
   // 直连模型回合：system + 历史 + 本条消息 → 流式；模型要求调用工具则执行并续跑
   async directTurn(conductor, msg, runId, emit, rawAttachments = [], activationBlock = '', alreadyActivated = []) {
     emit({ kind: "start" });
+    // 本回合独占一个 AbortController：abortConductorTurn(conductorId) 随时可中止（UI「中止」按钮）
+    const turnCtrl = new AbortController();
+    this.activeTurns.set(runId, {
+      conductorId: String((conductor && conductor.id) || ''),
+      ctrl: turnCtrl,
+      startedAt: Date.now(),
+      aborted: false,
+    });
+    // 中止收尾：不当作失败（不发 error 事件），由 aborted + done 让前端把流落成非 active
+    const finishAborted = () => {
+      emit({ kind: "aborted" });
+      emit({ kind: "done", code: 0 });
+    };
     // 原始会话只保留真实消息；system（含长期记忆压缩）在发给模型时动态构造，不占用/覆盖历史
     const history = conductor.messages || (conductor.messages = []);
     for (let i = history.length - 1; i >= 0; i--) {
@@ -1623,6 +1653,7 @@ Base: ${base}
     }
     const userContent = attach.buildUserContent(msg, atts);
     if (!userContent || (typeof userContent === "string" && !userContent.trim()) || (Array.isArray(userContent) && !userContent.length)) {
+      this.activeTurns.delete(runId);
       emit({ kind: "error", error: "消息为空" });
       emit({ kind: "done", code: 1 });
       return;
@@ -1650,6 +1681,7 @@ Base: ${base}
     }
     const settings = llm.getSettings();
     if (!settings) {
+      this.activeTurns.delete(runId);
       emit({ kind: "error", error: "未配置模型 API，请先到「模型设置」配置" });
       emit({ kind: "done", code: 1 });
       return;
@@ -1663,6 +1695,8 @@ Base: ${base}
     try {
       // 工具调用轮数不做范围限制：由模型自行结束
       while (true) {
+        // 已被中止：不再发起任何新的模型请求（含工具轮后的续跑）
+        if (turnCtrl.signal.aborted) return finishAborted();
         iter += 1;
         let gotProgress = false;
         emit({ kind: "status", text: iter === 1 ? "正在思考…" : `继续处理…（第 ${iter} 轮模型调用）` });
@@ -1671,6 +1705,7 @@ Base: ${base}
             settings,
             messages: this.expandMessagesForModel(this.buildModelContext(conductor, turnActivation)),
             tools,
+            signal: turnCtrl.signal,
             onDelta: (d) => {
               gotProgress = true;
               emit({ kind: "delta", text: d });
@@ -1686,6 +1721,8 @@ Base: ${base}
         try {
           resp = await callStream();
         } catch (err) {
+          // 用户主动中止：不记错误日志、不走重试（否则会再发一次请求）、不当成失败
+          if (turnCtrl.signal.aborted) return finishAborted();
           try {
             fs.appendFileSync(
               path.join(this.logsDir, 'conductor-error.log'),
@@ -1697,9 +1734,12 @@ Base: ${base}
           if (!gotProgress) {
             emit({ kind: "status", text: "模型请求失败，正在重试…" });
             await new Promise((r) => setTimeout(r, 1200));
+            // 重试前再判一次：等待 1.2s 期间被中止就不得再发起请求
+            if (turnCtrl.signal.aborted) return finishAborted();
             try {
               resp = await callStream();
             } catch (err2) {
+              if (turnCtrl.signal.aborted) return finishAborted();
               try {
                 fs.appendFileSync(
                   path.join(this.logsDir, 'conductor-error.log'),
@@ -1714,6 +1754,8 @@ Base: ${base}
             throw err;
           }
         }
+        // 中止发生在响应返回的瞬间：不写入（半截/已完成的）回复，直接按已中止收尾
+        if (turnCtrl.signal.aborted) return finishAborted();
         if (resp.toolCalls && resp.toolCalls.length) {
           history.push({
             role: "assistant",
@@ -1770,6 +1812,8 @@ Base: ${base}
       }
       emit({ kind: "done", code: 0 });
     } catch (e) {
+      // 中止导致的异常（含 AbortError）：仍按「已中止」收尾，不发 error 事件
+      if (turnCtrl.signal.aborted) return finishAborted();
       try {
         fs.appendFileSync(
           path.join(this.logsDir, 'conductor-error.log'),
@@ -1781,6 +1825,7 @@ Base: ${base}
       emit({ kind: "error", error: String(e.message || e) });
       emit({ kind: "done", code: 1 });
     } finally {
+      this.activeTurns.delete(runId);
       if (conductor.activeTurnImages === turnImages) conductor.activeTurnImages = null;
     }
   }
@@ -1828,15 +1873,15 @@ Base: ${base}
 
   llmTools() {
     return [
-      { type: "function", function: { name: "dispatch_subagent", description: "在当前主 Agent 下、指定项目目录派发一个子 Agent 执行任务（异步，完成后按 callbackTo 回调，默认回调给当前主 Agent；子任务强制归属当前主 Agent，不能跨主 Agent）。子任务可再派生下级子任务，也可回调同一主 Agent 下的其他任务。提供 sessionId 时在该既有会话内继续执行，而不是新建。", parameters: { type: "object", properties: { project: { type: "string", description: "项目绝对路径" }, tool: { type: "string", description: "子 Agent 工具：opencode / claude / omp 等" }, prompt: { type: "string", description: "给子 Agent 的完整任务说明与验收标准" }, title: { type: "string", description: "简短标题（可选）" }, sessionId: { type: "string", description: "（可选）要恢复继续的既有 OpenCode 会话ID（ses_ 开头）；提供则在该会话内继续" }, callbackTo: { type: "string", description: "（可选）完成回调目标：conductor（主 Agent，默认）或另一个已有任务 id" } }, required: ["project", "tool", "prompt"] } } },
-      { type: "function", function: { name: "get_session_info", description: "根据会话ID（ses_ 开头）查询该 OpenCode 会话的所属工程目录、标题、Todo 进度与最近消息，用于确认/继续某个既有会话（属于其他主 Agent 的会话会被隔离拒绝）。", parameters: { type: "object", properties: { id: { type: "string", description: "OpenCode 会话ID，如 ses_xxx" } }, required: ["id"] } } },
+      { type: "function", function: { name: "dispatch_subagent", description: "在当前工作下、指定项目目录派发一个任务去执行（异步，完成后按 callbackTo 回调，默认回调给当前工作；下级任务强制归属当前工作，不能跨工作）。下级任务可再派生下级任务下级任务，也可回调同一工作下的其他任务。提供 sessionId 时在该既有会话内继续执行，而不是新建。", parameters: { type: "object", properties: { project: { type: "string", description: "项目绝对路径" }, tool: { type: "string", description: "任务工具：opencode / claude / omp 等" }, prompt: { type: "string", description: "给任务的完整任务说明与验收标准" }, title: { type: "string", description: "简短标题（可选）" }, sessionId: { type: "string", description: "（可选）要恢复继续的既有 OpenCode 会话ID（ses_ 开头）；提供则在该会话内继续" }, callbackTo: { type: "string", description: "（可选）完成回调目标：conductor（工作，默认）或另一个已有任务 id" } }, required: ["project", "tool", "prompt"] } } },
+      { type: "function", function: { name: "get_session_info", description: "根据会话ID（ses_ 开头）查询该 OpenCode 会话的所属工程目录、标题、Todo 进度与最近消息，用于确认/继续某个既有会话（属于其他工作的会话会被隔离拒绝）。", parameters: { type: "object", properties: { id: { type: "string", description: "OpenCode 会话ID，如 ses_xxx" } }, required: ["id"] } } },
       { type: "function", function: { name: "list_targets", description: "列出可用的工程/工作区目录。", parameters: { type: "object", properties: {} } } },
-      { type: "function", function: { name: "list_runs", description: "查看当前主 Agent 下的子 Agent 运行状态（已隔离，只返回本主 Agent 自己的任务）。默认精简：result 为尾部 2000 字符预览，附 resultFile（logs/<runId>.result.txt 绝对路径）与 resultChars；传 full=true 可读回全量 result 并附带日志尾部 logTail。", parameters: { type: "object", properties: { full: { type: "boolean", description: "true 时从 logs/<runId>.result.txt 读回全量 result，并附带 logTail（日志尾部 2000 字符）" } } } } },
-      { type: "function", function: { name: "get_run_log", description: "读取当前主 Agent 下某个子 Agent 运行的日志尾部（只能读本主 Agent 自己的运行）。传 full=true 额外返回全量 result。", parameters: { type: "object", properties: { id: { type: "string" }, full: { type: "boolean", description: "true 时附带全量 result（从 logs/<runId>.result.txt 读回）" } }, required: ["id"] } } },
-      { type: "function", function: { name: "abort_run", description: "中止当前主 Agent 下一个运行中的子 Agent（只能中止本主 Agent 自己的运行）。默认只中止该 run 自身（cascade 默认 false）；要递归中止整棵子树请显式传 cascade: true（连同其全部子孙任务一并中止，防止中止后被回调唤醒复活）。注意：HTTP POST /cockpit/abort 的默认相反（默认级联整棵子树，只中止单个 run 需传 cascade: false）。", parameters: { type: "object", properties: { id: { type: "string" }, cascade: { type: "boolean", description: "true=连同该 run 的全部子孙任务一并中止（默认 false=只中止这一个 run）" } }, required: ["id"] } } },
+      { type: "function", function: { name: "list_runs", description: "查看当前工作下的任务运行状态（已隔离，只返回本工作自己的任务）。默认精简：result 为尾部 2000 字符预览，附 resultFile（logs/<runId>.result.txt 绝对路径）与 resultChars；传 full=true 可读回全量 result 并附带日志尾部 logTail。", parameters: { type: "object", properties: { full: { type: "boolean", description: "true 时从 logs/<runId>.result.txt 读回全量 result，并附带 logTail（日志尾部 2000 字符）" } } } } },
+      { type: "function", function: { name: "get_run_log", description: "读取当前工作下某个任务运行的日志尾部（只能读本工作自己的运行）。传 full=true 额外返回全量 result。", parameters: { type: "object", properties: { id: { type: "string" }, full: { type: "boolean", description: "true 时附带全量 result（从 logs/<runId>.result.txt 读回）" } }, required: ["id"] } } },
+      { type: "function", function: { name: "abort_run", description: "中止当前工作下一个运行中的任务（只能中止本工作自己的运行）。默认只中止该 run 自身（cascade 默认 false）；要递归中止整棵子树请显式传 cascade: true（连同其全部子孙任务一并中止，防止中止后被回调唤醒复活）。注意：HTTP POST /cockpit/abort 的默认相反（默认级联整棵子树，只中止单个 run 需传 cascade: false）。", parameters: { type: "object", properties: { id: { type: "string" }, cascade: { type: "boolean", description: "true=连同该 run 的全部子孙任务一并中止（默认 false=只中止这一个 run）" } }, required: ["id"] } } },
       { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
       { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
-      { type: "function", function: { name: "recall_memory", description: "检索本主 Agent 自己的记忆碎片（只读；只查当前主 Agent，跨主 Agent 不可见），返回摘要块（≤6000 字符、最多 3 个碎片）。用于：用户提到的历史任务细节已被折叠/不在上下文里时，找回当时的约束、决策、文件、未决问题。", parameters: { type: "object", properties: { query: { type: "string", description: "用户/任务关键词：标题、关键词、项目路径或 runId" }, limit: { type: "number", description: "（可选）最多返回碎片数，默认 3，上限 3" }, budget: { type: "number", description: "（可选）返回块字符预算，默认 6000，上限 6000" } }, required: ["query"] } } },
+      { type: "function", function: { name: "recall_memory", description: "检索本工作自己的记忆碎片（只读；只查当前工作，跨工作不可见），返回摘要块（≤6000 字符、最多 3 个碎片）。用于：用户提到的历史任务细节已被折叠/不在上下文里时，找回当时的约束、决策、文件、未决问题。", parameters: { type: "object", properties: { query: { type: "string", description: "用户/任务关键词：标题、关键词、项目路径或 runId" }, limit: { type: "number", description: "（可选）最多返回碎片数，默认 3，上限 3" }, budget: { type: "number", description: "（可选）返回块字符预算，默认 6000，上限 6000" } }, required: ["query"] } } },
     ];
   }
 
@@ -1930,13 +1975,13 @@ Base: ${base}
       case "list_targets":
         return { targets: this.targets() };
       case "list_runs":
-        // 隔离：只返回当前主 Agent 自己的任务；默认精简，full=true 时从 logs/<runId>.result.txt 读回全量 result
+        // 隔离：只返回当前工作自己的任务；默认精简，full=true 时从 logs/<runId>.result.txt 读回全量 result
         return { runs: this.listRuns(cid, { full: !!(args && args.full) }) };
       case "get_run_log": {
         const rid = String(args.id || '');
         const run = this.runs.get(rid);
         if (!run) return { error: "运行不存在：" + rid };
-        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法查看" };
+        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他工作，已隔离，无法查看" };
         const out = { log: this.runLog(rid) };
         if (args && args.full) {
           // 全量 result：优先读落盘文件（logs/<runId>.result.txt），缺失时回退内存中的 run.result
@@ -1952,22 +1997,22 @@ Base: ${base}
         const rid = String(args.id || '');
         const run = this.runs.get(rid);
         if (!run) return { error: "运行不存在：" + rid };
-        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他主 Agent，已隔离，无法中止" };
+        if (String(run.conductorId || 'conductor') !== cid) return { error: "该运行属于其他工作，已隔离，无法中止" };
         // 默认保持既有单 run 语义（不传 cascade 行为不变）；cascade=true 才级联中止其全部子孙
-        if (!(args && args.cascade === true)) return { aborted: await this.abortRun(rid, { reason: '主 Agent 主动中止' }) };
-        return await this.abortRunTree(rid, { conductorId: cid, reason: '主 Agent 主动中止' });
+        if (!(args && args.cascade === true)) return { aborted: await this.abortRun(rid, { reason: '工作主动中止' }) };
+        return await this.abortRunTree(rid, { conductorId: cid, reason: '工作主动中止' });
       }
       case "ingest_task":
         return await this.ingestTask(args.input || "");
       case "show_image":
         return this.showImage({ path: args.path, url: args.url, caption: args.caption, src: args.src }, conductor);
       case "recall_memory": {
-        // M3a：只读检索当前主 Agent（cid）自己的记忆碎片；降级时不抛错
+        // M3a：只读检索当前工作（cid）自己的记忆碎片；降级时不抛错
         const mem = this.memoryFor(cid);
         if (!mem || typeof mem.recall !== "function") return "记忆层不可用（已降级）：本次未检索。";
         const rm = mem.recall({ query: args && args.query != null ? args.query : (args && args.text), limit: args && args.limit, budget: args && args.budget });
         if (mem.broken) return "记忆层不可用（已降级）：本次未检索。";
-        const txt = rm && rm.block ? rm.block : `没有命中与「${String((args && args.query) || '').slice(0, 60)}」相关的任务记忆碎片（只查本主 Agent 自己的记忆）。`;
+        const txt = rm && rm.block ? rm.block : `没有命中与「${String((args && args.query) || '').slice(0, 60)}」相关的任务记忆碎片（只查本工作自己的记忆）。`;
         return String(txt).slice(0, 6000);
       }
       default:
@@ -2004,7 +2049,7 @@ Base: ${base}
     });
   }
 
-  // 根据会话ID查询会话归属工程 / 标题 / Todo / 最近消息（供主 Agent 确认某个既有会话）
+  // 根据会话ID查询会话归属工程 / 标题 / Todo / 最近消息（供工作确认某个既有会话）
   async getSessionInfo(sessionId, conductorId = '') {
     const rawSid = String(sessionId || '').trim();
     const sid = rawSid.replace(/'/g, "''");
@@ -2013,7 +2058,7 @@ Base: ${base}
     if (cid) {
       const owners = this.sessionOwners(rawSid);
       if (owners.size && !owners.has(cid)) {
-        return { error: '该会话属于其他主 Agent，已隔离，无法访问', sessionId: rawSid };
+        return { error: '该会话属于其他工作，已隔离，无法访问', sessionId: rawSid };
       }
     }
     const rows = await this.runDb(`SELECT id, title, directory, agent, time_created, time_updated FROM session WHERE id='${sid}' LIMIT 1`);
@@ -2063,7 +2108,8 @@ Base: ${base}
       }
       const parsed = attach.parseUserContent(m.content);
       if (parsed.text || parsed.attachments.length) {
-        const isCallback = /^\s*\[(?:子Agent完成|子任务回调|任务回调链超过上限|任务回调)\]/.test(parsed.text || "");
+        // 兼容旧标记 [子Agent完成]（历史日志/旧会话）：新旧两种标记都识别为回调消息
+        const isCallback = /^\s*\[(?:任务完成|子Agent完成|子任务回调|任务回调链超过上限|任务回调)\]/.test(parsed.text || "");
         const item = { id: "m" + i, role: isCallback ? "callback" : "user", text: parsed.text };
         if (parsed.attachments.length) item.attachments = parsed.attachments;
         out.push(item);
@@ -2089,14 +2135,14 @@ Base: ${base}
     return llm.loadProviders();
   }
 
-  // ---------- 子 Agent 派发 ----------
+  // ---------- 任务派发 ----------
   taskProtocol(run) {
     const base = (this.bus && this.bus.base) || 'http://127.0.0.1:5272';
     const token = this.getConductorBusToken(run.conductorId || 'conductor');
     const q = token ? 'token=' + encodeURIComponent(token) : '';
     const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
-    const parent = run.parentId || '主 Agent';
-    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的子任务节点（父任务：${parent}）。本任务网络属于当前主 Agent（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本主 Agent 的隔离令牌：只能查看/派发/回调同一主 Agent 下的任务，其他主 Agent 的任务不可见也不可操作。\n- 查看本主 Agent 下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级子任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同主 Agent 的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"子任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或主 Agent 发送回调（仅限同一主 Agent；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本主 Agent 下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n- 中止自己派生的任务（默认级联其全部子孙；body 传 "cascade":false 只中止该 run）：curl -s -X POST "${u('/cockpit/abort')}" -H 'content-type: application/json' -d '{"id":"<runId>"}'\n说明：callbackTo/target 支持 parent（父任务）、conductor（本主 Agent）或同一主 Agent 下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
+    const parent = run.parentId || '工作';
+    return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的下级任务节点（父任务：${parent}）。本任务网络属于当前工作（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本工作的隔离令牌：只能查看/派发/回调同一工作下的任务，其他工作的任务不可见也不可操作。\n- 查看本工作下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级下级任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同工作的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"下级任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或工作发送回调（仅限同一工作；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本工作下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n- 中止自己派生的任务（默认级联其全部子孙；body 传 "cascade":false 只中止该 run）：curl -s -X POST "${u('/cockpit/abort')}" -H 'content-type: application/json' -d '{"id":"<runId>"}'\n说明：callbackTo/target 支持 parent（父任务）、conductor（本工作）或同一工作下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
   }
 
   async dispatch({ project, tool, prompt, title, source, sessionId, parentId, parentRunId, callbackTo, callbackTarget, depthOverride, wakeDepth, conductorId } = {}) {
@@ -2125,15 +2171,15 @@ Base: ${base}
     }
     const depth = typeof depthOverride === 'number' ? depthOverride : parent ? (parent.depth || 0) + 1 : 0;
     if (depth > MAX_TASK_DEPTH) throw new Error('任务嵌套层级超过上限（' + MAX_TASK_DEPTH + ' 层）');
-    // 隔离：子任务强制归属父任务所在的主 Agent，不能跨主 Agent 派发
+    // 隔离：下级任务强制归属父任务所在的工作，不能跨工作派发
     let cid = conductorId ? String(conductorId) : '';
     if (parent) {
       const pCid = String(parent.conductorId || 'conductor');
-      if (cid && cid !== pCid) throw new Error('子任务必须归属父任务所在的主 Agent（已隔离）');
+      if (cid && cid !== pCid) throw new Error('下级任务必须归属父任务所在的工作（已隔离）');
       cid = pCid;
     }
     if (cid) {
-      if (!this.conductors.has(cid)) throw new Error('主 Agent 不存在或已归档：' + cid);
+      if (!this.conductors.has(cid)) throw new Error('工作不存在或已归档：' + cid);
     } else {
       cid = this.resolveConductorId('');
     }
@@ -2143,7 +2189,7 @@ Base: ${base}
     }
     if (wantedSessionId) {
       const owners = this.sessionOwners(wantedSessionId);
-      if (owners.size && !owners.has(cid)) throw new Error('该会话属于其他主 Agent（已隔离），不能跨主 Agent 续跑');
+      if (owners.size && !owners.has(cid)) throw new Error('该会话属于其他工作（已隔离），不能跨工作续跑');
     }
 
     const id = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2152,11 +2198,12 @@ Base: ${base}
     if (!targets.length) targets = [parent ? parent.id : 'conductor'];
     targets = [...new Set(targets)].map((t) => {
       if (t === 'parent') return parent ? parent.id : 'conductor';
-      if (t === 'conductor' || t === 'main' || t === 'root' || t === '主Agent') return 'conductor';
+      // 兼容旧别名 '主Agent'（旧会话/旧日志里的回调目标写法）
+      if (t === 'conductor' || t === 'main' || t === 'root' || t === '主Agent' || t === '工作') return 'conductor';
       if (t === id) throw new Error('回调目标不能是自身');
       const targetRun = this.runs.get(t);
       if (!targetRun) throw new Error('回调目标不存在：' + t);
-      if (String(targetRun.conductorId || 'conductor') !== cid) throw new Error('回调目标不属于当前主 Agent（已隔离）');
+      if (String(targetRun.conductorId || 'conductor') !== cid) throw new Error('回调目标不属于当前工作（已隔离）');
       return t;
     });
 
@@ -2165,7 +2212,7 @@ Base: ${base}
       : wantedSessionId || null;
     const run = {
       id,
-      title: String(title || txt.slice(0, 40) || '子任务').slice(0, 80),
+      title: String(title || txt.slice(0, 40) || '下级任务').slice(0, 80),
       project: proj,
       // 直连模式下 tool 统一为 direct（requestedTool 保留调用方原始值，如 opencode）；
       // 旧调用方传 tool:"opencode" 在默认直连模式下同样走模型直连，不再 spawn CLI。
@@ -2196,13 +2243,17 @@ Base: ${base}
     };
     let coreSkills = '';
     try {
-      coreSkills = skills.renderForPrompt(cid, { forSubagent: true });
+      coreSkills = skills.renderForPrompt(cid, {
+        forSubagent: true,
+        // 任务分类上下文：让 appliesTo 受限的 skill（design-patterns）只在编程/设计任务注入
+        taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool },
+      });
     } catch {
       coreSkills = '';
     }
     // 记忆碎片（T2）：新任务建碎片（续跑/回调唤醒只挂靠原碎片，不重复建）；
     // 上下文注入改为按任务相关性甄别出的激活块（project / runId / 标题关键词级匹配，
-    // ≤6000 字符、最多 3 个碎片），不再把主 Agent 全量内容塞给子任务
+    // ≤6000 字符、最多 3 个碎片），不再把工作全量内容塞给下级任务
     let activationBlock = '';
     let isResumeRun = false;
     try {
@@ -2246,7 +2297,7 @@ Base: ${base}
     return this.publicRun(run);
   }
 
-  // ---------- 子 Agent 模型直连（与主 Agent 同源 llm.streamChat）----------
+  // ---------- 任务模型直连（与工作同源 llm.streamChat）----------
   appendRunLog(run, text) {
     if (!run) return;
     if (!run.logPath) run.logPath = path.join(this.logsDir, `${run.id}.log`);
@@ -2284,8 +2335,8 @@ Base: ${base}
 
   subagentSystemPrompt(run) {
     return [
-      '# 子 Agent 任务说明',
-      `你是 Cockpit 任务网络中的子 Agent（run=${run.id}，标题=${run.title || ''}）。`,
+      '# 任务任务说明',
+      `你是 Cockpit 任务网络中的任务（run=${run.id}，标题=${run.title || ''}）。`,
       `项目目录（绝对路径）：${run.project}`,
       `bash 工具默认在该项目目录内执行；所有文件/工程操作请使用绝对路径，并以实际命令/文件输出为准，不要臆测环境。`,
       '',
@@ -2297,10 +2348,10 @@ Base: ${base}
       '- 文件类工具路径解析后必须位于项目目录内，越界会被拒绝。',
       '- 工具执行错误会作为 tool result 返回，请阅读错误后修正，不要编造结果。',
       '- 工具调用若因权限/目录限制被拒绝（如 workdir 指向项目目录外），请改用项目目录内的 workdir/路径重试，或在最终文本中明确说明失败原因与已完成步骤后收尾，不要静默结束。',
-      '- 本地工具集不含主 Agent 编排工具（dispatch_subagent/abort_run 等）；如需回调父任务或查看本主 Agent 任务网络，按任务协议中的 curl 通道操作，不要操作其他主 Agent 的任务。',
+      '- 本地工具集不含工作编排工具（dispatch_subagent/abort_run 等）；如需回调父任务或查看本工作任务网络，按任务协议中的 curl 通道操作，不要操作其他工作的任务。',
       '',
       '## 完成约定',
-      '完成全部工作后，把最终结论/改动摘要作为本轮最终回答直接输出（不要再调用工具）。系统会把最终回答作为 [子Agent完成] 回调父任务。',
+      '完成全部工作后，把最终结论/改动摘要作为本轮最终回答直接输出（不要再调用工具）。系统会把最终回答作为 [任务完成] 回调父任务。',
     ].join('\n');
   }
 
@@ -2451,7 +2502,7 @@ Base: ${base}
         break;
       }
       if (!finished && run.status === 'running') {
-        throw new Error(`子 Agent 超过最大步数上限（${maxSteps} 步）仍未完成`);
+        throw new Error(`任务超过最大步数上限（${maxSteps} 步）仍未完成`);
       }
       if (run.status !== 'running') return;
       if (!finalText.trim()) {
@@ -2506,6 +2557,8 @@ Base: ${base}
       cwd: run.project,
       env: { ...process.env, PWD: run.project, COCKPIT_RUN_ID: run.id, COCKPIT_PARENT_RUN_ID: run.parentId || '', COCKPIT_BUS_BASE: (this.bus && this.bus.base) || '' },
       stdio: ['ignore', fd, fd],
+      // 独立进程组（detached）：中止时 process.kill(-pid) 连带杀掉 CLI 派生的孙进程
+      detached: true,
     });
     run.child = child;
     run.pid = child.pid;
@@ -2591,23 +2644,15 @@ Base: ${base}
         this.onRunFinished(run);
       });
     });
-    // 超时保护：子 Agent 因权限询问/停滞挂住时终止并标记错误，避免永久卡在看板上
+    // 超时保护：任务因权限询问/停滞挂住时终止并标记错误，避免永久卡在看板上
     const subTimer = setTimeout(() => {
       if (run.status !== 'running') return;
       run.status = 'error';
       run.error = '运行超时（30 分钟）已中止';
       run.endedAt = Date.now();
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
+      killRunChild(child, 'SIGTERM'); // detached：杀整组（连带孙进程）
       setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          /* ignore */
-        }
+        killRunChild(child, 'SIGKILL');
       }, 1500);
       this.onRunFinished(run);
     }, 30 * 60 * 1000);
@@ -2626,6 +2671,8 @@ Base: ${base}
       cwd: run.project,
       env: { ...process.env, PWD: run.project, COCKPIT_RUN_ID: run.id, COCKPIT_PARENT_RUN_ID: run.parentId || '', COCKPIT_BUS_BASE: (this.bus && this.bus.base) || '' },
       stdio: ['ignore', fd, fd],
+      // 独立进程组（detached）：中止时 process.kill(-pid) 连带杀掉 CLI 派生的孙进程
+      detached: true,
     });
     run.child = child;
     run.pid = child.pid;
@@ -2700,7 +2747,7 @@ Base: ${base}
     if (excerpt.length > 800) excerpt = '…' + excerpt.slice(-800);
     const cause = this.diagnoseEmptyRun(run, logText);
     return [
-      '空输出诊断：子 Agent 空输出（无最终文本）',
+      '空输出诊断：任务空输出（无最终文本）',
       `run=${run.id}｜状态=${run.status}｜项目=${run.project}｜工具=${run.tool}${run.requestedTool && run.requestedTool !== run.tool ? '（请求工具=' + run.requestedTool + '）' : ''}｜会话=${run.sessionId || '(无)'}`,
       `原因归类：${cause}`,
       `日志摘要（截断）：\n${excerpt}`,
@@ -2738,7 +2785,7 @@ Base: ${base}
     this.emitRun(run);
     this.persist();
     if (run.cascadeAbort) {
-      // 被级联/静默中止的子孙：不再回调父任务或主 Agent，避免唤醒已中止的祖先（也避免"中止后复活"）
+      // 被级联/静默中止的子孙：不再回调父任务或工作，避免唤醒已中止的祖先（也避免"中止后复活"）
       const cbTargets =
         Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
       this.appendRunLog(run, `[abort] 级联中止，跳过完成回调（targets=${cbTargets.join(',') || '-'}）`);
@@ -2748,7 +2795,7 @@ Base: ${base}
     const rawTail = String(run.result == null ? '' : run.result).slice(-2500);
     // 空输出兜底：回调 summary 必须非空（复用 buildEmptyResultSummary：空输出诊断 + 日志摘要）
     const tail = rawTail.trim() ? rawTail : this.buildEmptyResultSummary(run);
-    const summary = `[子Agent完成] run=${run.id}｜父任务=${run.parentId || '主 Agent'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}｜会话=${run.sessionId || '(无)'}\n结果摘要：\n${tail}`;
+    const summary = `[任务完成] run=${run.id}｜父任务=${run.parentId || '工作'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}｜会话=${run.sessionId || '(无)'}\n结果摘要：\n${tail}`;
     const targets = Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
     Promise.all(
       targets.map((t) => this.routeCallback(run, t, summary, { kind: 'complete' }).catch(() => null)),
@@ -2764,16 +2811,17 @@ Base: ${base}
     const ownerCid = ownerRaw && this.conductors.has(ownerRaw) ? ownerRaw : '';
     let target = String(targetRaw || '').trim();
     if (!target || target === 'parent') target = fromRun && fromRun.parentId ? fromRun.parentId : 'conductor';
-    if (target === 'main' || target === 'root' || target === '主Agent') target = 'conductor';
+    // 兼容旧别名 '主Agent'（历史日志/旧会话）
+    if (target === 'main' || target === 'root' || target === '主Agent' || target === '工作') target = 'conductor';
     const clean = String(text || '').trim().slice(-4000);
     const isConductorTarget = target === 'conductor' || this.conductors.has(target);
     if (isConductorTarget) {
       const cid = target === 'conductor' ? ownerCid || this.resolveConductorId(ownerRaw || 'conductor') : target;
-      if (ownerCid && cid !== ownerCid) return { ok: false, error: '回调目标不属于同一主 Agent，已隔离' };
-      if (!this.conductors.has(cid)) return { ok: false, error: '主 Agent 不存在或已归档：' + cid };
+      if (ownerCid && cid !== ownerCid) return { ok: false, error: '回调目标不属于同一工作，已隔离' };
+      if (!this.conductors.has(cid)) return { ok: false, error: '工作不存在或已归档：' + cid };
       const msg =
         opts.kind === 'complete'
-          ? `${clean || '[子Agent完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。若要继续该任务，请用 dispatch_subagent 并带上 sessionId=${fromRun && fromRun.sessionId ? fromRun.sessionId : '<上面的会话ID>'}、project=${fromRun && fromRun.project ? fromRun.project : '<原 project>'}、tool=${fromRun && fromRun.tool ? fromRun.tool : '<原 tool>'}，不要不带 sessionId 新建会话。`
+          ? `${clean || '[任务完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。若要继续该任务，请用 dispatch_subagent 并带上 sessionId=${fromRun && fromRun.sessionId ? fromRun.sessionId : '<上面的会话ID>'}、project=${fromRun && fromRun.project ? fromRun.project : '<原 project>'}、tool=${fromRun && fromRun.tool ? fromRun.tool : '<原 tool>'}，不要不带 sessionId 新建会话。`
           : `[子任务回调] 来自 ${fromId}${fromRun && fromRun.parentId ? '（父任务=' + fromRun.parentId + '）' : ''}\n${clean || '(无内容)'}\n请核对并按需决定后续动作。`;
       // 回调即激活线索：按 fromRun 命中碎片 → activate（命中升级 + hits.jsonl 埋点）→ 本轮激活块
       // T2-fix：把本轮已激活的碎片 id 随消息传给 directTurn，供 turn 线索检索去重（一次回调只计 1 次命中）
@@ -2797,7 +2845,7 @@ Base: ${base}
     if (!targetRun) return { ok: false, error: '回调目标不存在：' + target };
     if (fromRun && targetRun.id === fromRun.id) return { ok: false, error: '不能回调自身' };
     if (ownerCid && String(targetRun.conductorId || 'conductor') !== ownerCid) {
-      return { ok: false, error: '回调目标不属于同一主 Agent，已隔离' };
+      return { ok: false, error: '回调目标不属于同一工作，已隔离' };
     }
     if (targetRun.status === 'aborted') {
       // 已中止任务不得被任何回调唤醒（含手动 curl / 已完成子孙的回调），防"中止后复活"
@@ -2899,7 +2947,7 @@ Base: ${base}
     if (targetRun && targetRun.status === 'aborted') throw new Error('目标任务已中止，不再唤醒');
     const wakeDepth = (targetRun.wakeDepth || 0) + 1;
     if (wakeDepth > MAX_WAKE_CHAIN) {
-      const msg = `[任务回调链超过上限] 任务 ${targetRun.id}（${targetRun.title}）连续回调唤醒 ${wakeDepth - 1} 次，已停止续跑；请主 Agent 人工核对。`;
+      const msg = `[任务回调链超过上限] 任务 ${targetRun.id}（${targetRun.title}）连续回调唤醒 ${wakeDepth - 1} 次，已停止续跑；请工作人工核对。`;
       this.sendToConductor(msg, { conductorId: targetRun.conductorId || 'conductor' }).catch(() => {});
       throw new Error('回调唤醒链超过上限（' + MAX_WAKE_CHAIN + '）');
     }
@@ -2972,7 +3020,7 @@ Base: ${base}
     if (!this.hasRunning()) this.stopChecker();
   }
 
-  // 按 parentId 递归收集子孙 run id（只在本主 Agent conductorId 内，禁止跨主 Agent）
+  // 按 parentId 递归收集子孙 run id（只在本工作 conductorId 内，禁止跨工作）
   // 注意：不能用 rootId —— rootId 写入的是 conductorId（dispatch 里），不区分子树
   descendantRunIds(id) {
     const root = this.runs.get(id);
@@ -2988,7 +3036,7 @@ Base: ${base}
       for (const cur of frontier) {
         for (const r of this.runs.values()) {
           if (!r || !r.id || seen.has(String(r.id))) continue;
-          if (String(r.conductorId || 'conductor') !== cid) continue; // 安全闸：跨主 Agent 的 run 一律不收
+          if (String(r.conductorId || 'conductor') !== cid) continue; // 安全闸：跨工作的 run 一律不收
           if (r.parentId && String(r.parentId) === cur) {
             seen.add(String(r.id));
             out.push(String(r.id));
@@ -3007,7 +3055,7 @@ Base: ${base}
     if (!root) return { ok: false, error: '运行不存在：' + id };
     const cid = String(root.conductorId || 'conductor');
     if (opts.conductorId && String(opts.conductorId) !== cid) {
-      return { ok: false, error: '该运行属于其他主 Agent，已隔离，无法中止' };
+      return { ok: false, error: '该运行属于其他工作，已隔离，无法中止' };
     }
     const members = [root.id, ...this.descendantRunIds(root.id)]
       .map((x) => this.runs.get(x))
@@ -3031,8 +3079,8 @@ Base: ${base}
     return { ok: true, root: root.id, aborted, skipped, descendants: members.length - 1 };
   }
 
-  // 独立入口（不混进 abort_run 默认行为）：中止某主 Agent 名下全部运行中的 run
-  // 全部按静默中止（silent）处理：不回调主 Agent，避免中止后又被回调唤醒继续派发
+  // 独立入口（不混进 abort_run 默认行为）：中止某工作名下全部运行中的 run
+  // 全部按静默中止（silent）处理：不回调工作，避免中止后又被回调唤醒继续派发
   async abortConductorRuns(conductorId, opts = {}) {
     const cid = String(conductorId || opts.conductorId || '').trim();
     if (!cid) return { ok: false, error: '缺少 conductorId' };
@@ -3046,11 +3094,35 @@ Base: ${base}
         skipped.push({ id: r.id, status: r.status });
         continue;
       }
-      const ok = await this.abortRun(r.id, { reason: opts.reason || '主 Agent 全部中止', silent: true });
+      const ok = await this.abortRun(r.id, { reason: opts.reason || '工作全部中止', silent: true });
       if (ok) aborted.push(r.id);
       else skipped.push({ id: r.id, status: r.status });
     }
     return { ok: true, conductorId: cid, aborted, skipped, count: aborted.length };
+  }
+
+  // 中止主 Agent（工作）当前进行中的回合（UI「中止」按钮随时可点）：
+  // 对 directTurn 里的 AbortController 调 abort() → fetch 立即中断；幂等（无进行中回合或重复调用都安全返回，不抛错）
+  async abortConductorTurn(conductorId, opts = {}) {
+    const cid = String(conductorId || opts.conductorId || '').trim();
+    if (!cid) return { ok: false, error: '缺少 conductorId', aborted: [], count: 0 };
+    const aborted = [];
+    try {
+      for (const [runId, t] of this.activeTurns || []) {
+        if (!t || String(t.conductorId || '') !== cid) continue;
+        if (t.aborted) continue; // 重复点击：不再重复计入（幂等）
+        t.aborted = true;
+        try {
+          if (t.ctrl) t.ctrl.abort();
+        } catch {
+          /* ignore */
+        }
+        aborted.push(runId);
+      }
+    } catch {
+      /* ignore：任何异常都不抛，按「无可中止回合」返回 */
+    }
+    return { ok: true, conductorId: cid, aborted, count: aborted.length };
   }
 
   async abortRun(id, opts = {}) {
@@ -3070,39 +3142,40 @@ Base: ${base}
         }
       }
       // 中止实际执行进程（直连模式无子进程，CLI 模式终止 opencode run / CLI 子进程）
+      // CLI 子进程以 detached 启动：先 SIGTERM 杀整组（连带孙进程），2.5s 未退则 SIGKILL 整组
       if (run.child) {
-        try {
-          run.child.kill('SIGTERM');
-        } catch {
-          /* ignore */
-        }
+        killRunChild(run.child, 'SIGTERM');
         setTimeout(() => {
-          try {
-            run.child && run.child.kill('SIGKILL');
-          } catch {
-            /* ignore */
-          }
+          killRunChild(run.child, 'SIGKILL');
         }, 2500);
       } else if (run.pid) {
         try {
-          process.kill(run.pid, 'SIGTERM');
+          process.kill(-run.pid, 'SIGTERM'); // 优先杀整个进程组（detached）
         } catch {
-          /* ignore */
+          try {
+            process.kill(run.pid, 'SIGTERM');
+          } catch {
+            /* ignore */
+          }
         }
         setTimeout(() => {
           try {
-            process.kill(run.pid, 'SIGKILL');
+            process.kill(-run.pid, 'SIGKILL');
           } catch {
-            /* ignore */
+            try {
+              process.kill(run.pid, 'SIGKILL');
+            } catch {
+              /* ignore */
+            }
           }
         }, 2500);
       }
       run.status = 'aborted';
       run.endedAt = Date.now();
-      // 级联/静默中止标记：onRunFinished 据此跳过完成回调，避免唤醒已中止的父任务/主 Agent（防"中止后复活"）
+      // 级联/静默中止标记：onRunFinished 据此跳过完成回调，避免唤醒已中止的父任务/工作（防"中止后复活"）
       if (opts.cascadeFrom || opts.silent) run.cascadeAbort = true;
       if (opts.reason) run.error = run.error || String(opts.reason);
-      // 清 pending 回调：中止后不得被已排队的子任务回调唤醒
+      // 清 pending 回调：中止后不得被已排队的下级任务回调唤醒
       for (const ev of run.callbacks || []) {
         if (!ev.woken) {
           ev.woken = true;
@@ -3195,7 +3268,7 @@ Base: ${base}
     return { kind: 'text', title: raw.slice(0, 60), text: raw };
   }
 
-  // ---------- 本地派发总线（供主 Agent 用 curl 调用）----------
+  // ---------- 本地派发总线（供工作用 curl 调用）----------
   async startBus() {
     if (this.bus) return;
     const port = await this.freePort(5272);
@@ -3233,11 +3306,11 @@ Base: ${base}
       res.end(JSON.stringify(obj));
     };
     try {
-      // 总线隔离：所有 /cockpit/* 请求必须携带当前主 Agent 的隔离令牌，只能看到/操作本主 Agent 的数据
+      // 总线隔离：所有 /cockpit/* 请求必须携带当前工作的隔离令牌，只能看到/操作本工作的数据
       const token = String(url.searchParams.get('token') || req.headers['x-cockpit-token'] || '').trim();
       const cid = this.resolveBusToken(token);
       if (!cid || !this.conductors.has(cid)) {
-        return send(401, { ok: false, error: '缺少或无效的总线令牌：请使用当前主 Agent 提示/任务协议里带 token 的地址（各主 Agent 相互隔离）' });
+        return send(401, { ok: false, error: '缺少或无效的总线令牌：请使用当前工作提示/任务协议里带 token 的地址（各工作相互隔离）' });
       }
       const ownsRun = (run, c) => !!run && String(run.conductorId || 'conductor') === c;
       if (req.method === 'GET' && url.pathname === '/cockpit/status') {
@@ -3255,21 +3328,21 @@ Base: ${base}
         const id = url.searchParams.get('id') || '';
         const run = this.runs.get(id);
         if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
-        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他主 Agent，已隔离' });
+        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他工作，已隔离' });
         // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
         const full = isTruthyQuery(url.searchParams.get('full'));
         const publicRun = this.publicRun(run, { full });
         return send(200, { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun });
       }
       // POST /cockpit/abort：默认级联整棵子树（仅当显式传 {"cascade": false} 才只中止该单个 run）；
-      // 注意与主 Agent 工具 abort_run 的默认相反（abort_run 默认单 run，需 cascade:true 才级联）。
+      // 注意与工作工具 abort_run 的默认相反（abort_run 默认单 run，需 cascade:true 才级联）。
       if (req.method === 'POST' && url.pathname === '/cockpit/abort') {
         const body = await this.readBody(req);
         const id = String(body.id || body.runId || '').trim();
         if (!id) return send(400, { ok: false, error: '缺少 id（运行 id）' });
         const run = this.runs.get(id);
         if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
-        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他主 Agent，已隔离' });
+        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他工作，已隔离' });
         const r =
           body.cascade === false
             ? { ok: await this.abortRun(id, { reason: '总线中止' }) }
@@ -3279,13 +3352,13 @@ Base: ${base}
       if (req.method === 'POST' && url.pathname === '/cockpit/dispatch') {
         const body = await this.readBody(req);
         if (body.conductorId && String(body.conductorId).trim() !== cid) {
-          return send(403, { ok: false, error: '不能向其他主 Agent 派发任务（已隔离）' });
+          return send(403, { ok: false, error: '不能向其他工作派发任务（已隔离）' });
         }
         const pid = String(body.parentId || body.parentRunId || '').trim();
         if (pid) {
           const parent = this.runs.get(pid);
           if (!parent) return send(404, { ok: false, error: '父任务不存在：' + pid });
-          if (!ownsRun(parent, cid)) return send(403, { ok: false, error: '父任务属于其他主 Agent，已隔离' });
+          if (!ownsRun(parent, cid)) return send(403, { ok: false, error: '父任务属于其他工作，已隔离' });
         }
         const run = await this.dispatch({ ...body, conductorId: cid });
         return send(200, { ok: true, id: run.id, run });
@@ -3305,7 +3378,7 @@ Base: ${base}
         if (!fromId) return send(400, { ok: false, error: '缺少 from（来源任务id）' });
         const fromRun = this.runs.get(fromId);
         if (!fromRun) return send(404, { ok: false, error: '来源任务不存在：' + fromId });
-        if (!ownsRun(fromRun, cid)) return send(403, { ok: false, error: '来源任务属于其他主 Agent，已隔离' });
+        if (!ownsRun(fromRun, cid)) return send(403, { ok: false, error: '来源任务属于其他工作，已隔离' });
         const text = String(body.summary || body.text || body.message || '').trim();
         if (!text) return send(400, { ok: false, error: '缺少 summary（回调内容）' });
         const r = await this.routeCallback(fromRun, body.target || body.to || 'parent', text, { kind: body.kind || 'manual', conductorId: cid });
@@ -3329,16 +3402,16 @@ Base: ${base}
         }
       }
       if (r.child) {
-        try {
-          r.child.kill('SIGTERM');
-        } catch {
-          /* ignore */
-        }
+        killRunChild(r.child, 'SIGTERM'); // detached：杀整组（连带孙进程）
       } else if (r.pid) {
         try {
-          process.kill(r.pid, 'SIGTERM');
+          process.kill(-r.pid, 'SIGTERM');
         } catch {
-          /* ignore */
+          try {
+            process.kill(r.pid, 'SIGTERM');
+          } catch {
+            /* ignore */
+          }
         }
       }
       r.status = 'aborted';
@@ -3568,7 +3641,7 @@ function messageText(m) {
 
 function compressUserForMemory(text) {
   const s = String(text || '').trim();
-  if (/^\[子Agent完成\]/.test(s)) {
+  if (/^\[(?:任务完成|子Agent完成)\]/.test(s)) {
     const idx = s.indexOf('\n结果摘要：');
     const header = idx >= 0 ? s.slice(0, idx) : s.split('\n')[0];
     const body = idx >= 0 ? s.slice(idx + '\n结果摘要：'.length) : '';
@@ -3588,7 +3661,7 @@ function compressUserForMemory(text) {
       const base = path.basename(proj.replace(/\/+$/, ''));
       if (base) parts.push('项目=' + base);
     }
-    const head = parts.length ? '[子Agent完成] ' + parts.join('｜') : clipOneLine(header, 220);
+    const head = parts.length ? '[任务完成] ' + parts.join('｜') : clipOneLine(header, 220);
     return clipOneLine(head, 220) + (body ? ' → ' + clipOneLine(body, 180) : '');
   }
   return condenseForMemory(s, 240, 80);

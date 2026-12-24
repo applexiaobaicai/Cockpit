@@ -347,7 +347,7 @@ async function prepareAttachments(rawList, uploadsDir) {
         continue;
       }
 
-      // 未知二进制：保留文件信息与路径，供模型/子 Agent 参考
+      // 未知二进制：保留文件信息与路径，供模型/任务参考
       out.push({
         id,
         name,

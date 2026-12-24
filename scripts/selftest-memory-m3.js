@@ -228,7 +228,7 @@ function snapshotDir(dir) {
       props.query && props.query.type === 'string' && Array.isArray(p.required) && p.required.includes('query') &&
       props.limit && props.limit.type === 'number' && props.budget && props.budget.type === 'number',
       JSON.stringify({ required: p.required, keys: Object.keys(props) }));
-    ok('recall_memory 描述写清只读+只查本主 Agent', /只读/.test(tool.function.description) && /本主 Agent/.test(tool.function.description));
+    ok('recall_memory 描述写清只读+只查本工作', /只读/.test(tool.function.description) && /本工作/.test(tool.function.description));
   }
   const brief = orch.conductorBrief(cid);
   ok('conductorBrief 含 recall_memory 说明', /recall_memory/.test(brief) && /## 记忆（recall_memory）/.test(brief));

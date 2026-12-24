@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('devdeck', {
     dispatch: (opts) => ipcRenderer.invoke('orchestrator:dispatch', opts),
     abort: (id, opts) => ipcRenderer.invoke('orchestrator:abort', id, opts),
     abortConductor: (conductorId, opts) => ipcRenderer.invoke('orchestrator:abortConductor', conductorId, opts),
+    abortTurn: (conductorId, opts) => ipcRenderer.invoke('orchestrator:abortTurn', conductorId, opts),
     log: (id) => ipcRenderer.invoke('orchestrator:log', id),
     targets: () => ipcRenderer.invoke('orchestrator:targets'),
     ingest: (input) => ipcRenderer.invoke('orchestrator:ingest', input),

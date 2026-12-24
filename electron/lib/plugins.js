@@ -212,7 +212,7 @@ class PluginManager {
       },
       sendToConductor: (text) => {
         if (!this.orchestrator || typeof this.orchestrator.sendToConductor !== 'function') {
-          throw new Error('主 Agent 尚未就绪');
+          throw new Error('工作尚未就绪');
         }
         return this.orchestrator.sendToConductor(text);
       },

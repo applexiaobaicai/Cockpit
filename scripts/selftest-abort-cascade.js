@@ -2,7 +2,8 @@
 // 离线自测（纯 node，不启动 Electron、不触碰 ~/.cockpit 真实运行数据）：
 // 级联终止 M4-1 —— descendantRunIds / abortRunTree / abortConductorRuns /
 //   回调复活闸门（routeCallback / flushPendingCallbacks / wakeTaskWithCallback）/
-//   abort_run 工具向后兼容 / 总线 POST /cockpit/abort 隔离 / 单 run 中止回归。
+//   abort_run 工具向后兼容 / 总线 POST /cockpit/abort 隔离 / 单 run 中止回归 /
+//   主 Agent 当前回合中止（abortConductorTurn：传 signal、不重试、不报错、幂等、清理）。
 // 用法：node scripts/selftest-abort-cascade.js
 const fs = require('fs');
 const os = require('os');
@@ -248,7 +249,7 @@ function safeParse(s) {
   const r1 = await orch.execTool('abort_run', { id: 'run_T1' }, conductor);
   ok('abort_run 不传 cascade：行为不变（只中止单个 run）', r1.aborted === true && T1.status === 'aborted' && T2.status === 'running', JSON.stringify(r1));
   const rIso = await orch.execTool('abort_run', { id: 'run_T3' }, conductor);
-  ok('abort_run 跨主 Agent 被隔离拒绝', rIso.error === '该运行属于其他主 Agent，已隔离，无法中止' && T3.status === 'running', JSON.stringify(rIso));
+  ok('abort_run 跨主 Agent 被隔离拒绝', rIso.error === '该运行属于其他工作，已隔离，无法中止' && T3.status === 'running', JSON.stringify(rIso));
   const rIso2 = await orch.execTool('abort_run', { id: 'run_T3', cascade: true }, conductor);
   ok('abort_run cascade=true 跨主 Agent 仍被隔离', !!rIso2.error && T3.status === 'running' && T6.status === 'running');
   const T4 = addRun('run_T4', { depth: 0 });
@@ -310,6 +311,64 @@ function safeParse(s) {
   const miss = await post(`/cockpit/abort?token=${TOKEN_A}`, { id: 'run_nope' });
   ok('POST /cockpit/abort 未知 id → 404', miss.status === 404, String(miss.status));
   await new Promise((r) => srv.close(r));
+
+  // ---------- 8. 主 Agent（工作）当前回合随时可中止：abortConductorTurn ----------
+  console.log('\n=== 8. abortConductorTurn（主 Agent 回合可随时中止 / 不重试 / 不报错 / 幂等 / 清理）===');
+  {
+    const turnConductor = { id: CID, name: 'A', messages: [], pendingImages: [], memory: null };
+    orch.conductors = new Map([
+      [CID, turnConductor],
+      [CID2, conductor2],
+    ]);
+    orch.conductorId = CID;
+    orch.activeTurns = new Map();
+    const events = [];
+    const emit = (p) => events.push(p);
+    let streamCalls = 0;
+    let seenSignal = null;
+    const realGetSettings = llmMod.getSettings;
+    const realStreamChat = llmMod.streamChat;
+    llmMod.getSettings = () => ({ baseURL: 'http://127.0.0.1:1/v1', model: 'fake-turn-model', apiKey: '' });
+    // 假模型：挂起不返回（模拟「正在思考中 / 等待模型输出」），只有 signal 被 abort 才 reject
+    llmMod.streamChat = (o) => {
+      streamCalls += 1;
+      seenSignal = o.signal;
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => {
+          const err = new Error('This operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (!o.signal) return;
+        if (o.signal.aborted) onAbort();
+        else o.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    };
+    const turnRunId = 'cn_test_turn_abort';
+    const turnPromise = orch.directTurn(turnConductor, '你好', turnRunId, emit);
+    await new Promise((r) => setTimeout(r, 40));
+    ok('directTurn 把 signal 传给 llm.streamChat（可被 abort）', streamCalls === 1 && !!seenSignal && seenSignal.aborted === false, 'calls=' + streamCalls);
+    ok('进行中的回合登记在 activeTurns', orch.activeTurns.has(turnRunId) && orch.activeTurns.get(turnRunId).conductorId === CID);
+    const firstAbort = await orch.abortConductorTurn(CID, { reason: '用户中止当前回合' });
+    ok('abortConductorTurn 命中该回合，返回 {ok, aborted, count}', firstAbort.ok === true && firstAbort.count === 1 && firstAbort.aborted[0] === turnRunId, JSON.stringify(firstAbort));
+    ok('中止后 signal.aborted === true', seenSignal.aborted === true);
+    const againAbort = await orch.abortConductorTurn(CID, { reason: '重复点击' });
+    ok('③ 重复调用幂等：ok=true 且 aborted=[] 不抛错', againAbort.ok === true && againAbort.count === 0 && Array.isArray(againAbort.aborted), JSON.stringify(againAbort));
+    await turnPromise;
+    ok('① 中止后不再重试：模型调用次数=1', streamCalls === 1, 'calls=' + streamCalls);
+    ok('② 不产生 error 事件（中止不当作失败）', !events.some((e) => e.kind === 'error'), JSON.stringify(events.filter((e) => e.kind === 'error')));
+    ok('收尾事件为 aborted + done(code=0)', events.some((e) => e.kind === 'aborted') && events.some((e) => e.kind === 'done' && e.code === 0), JSON.stringify(events.slice(-3)));
+    ok('不写入半截 assistant 消息（历史只剩本轮 user）', (turnConductor.messages || []).length === 1 && turnConductor.messages[0].role === 'user', JSON.stringify((turnConductor.messages || []).map((m) => m.role)));
+    ok('④ activeTurns 已清理', orch.activeTurns.size === 0, 'size=' + orch.activeTurns.size);
+    ok('activeTurnImages 已清理', turnConductor.activeTurnImages === null, String(turnConductor.activeTurnImages));
+    const idle = await orch.abortConductorTurn(CID);
+    ok('无进行中回合时调用安全返回 aborted=[]', idle.ok === true && idle.count === 0, JSON.stringify(idle));
+    ok('缺 conductorId 返回 ok=false（不抛错）', (await orch.abortConductorTurn('')).ok === false);
+    const otherCid = await orch.abortConductorTurn(CID2);
+    ok('其他工作没有可中止回合（隔离）', otherCid.ok === true && otherCid.count === 0, JSON.stringify(otherCid));
+    llmMod.getSettings = realGetSettings;
+    llmMod.streamChat = realStreamChat;
+  }
 
   console.log(`\n全部通过：${pass} 项断言`);
 })()

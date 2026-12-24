@@ -1,7 +1,7 @@
 'use strict';
 /**
  * 记忆碎片接入层（T2）：把 MemoryStore（electron/lib/memory-store.js）接到 orchestrator 的
- * 派发 / 结果落盘 / 回调 / 主 Agent 回合上下文的必要节点上，单独成文件，避免继续撑大 orchestrator.js。
+ * 派发 / 结果落盘 / 回调 / 工作回合上下文的必要节点上，单独成文件，避免继续撑大 orchestrator.js。
  *
  * 设计对应 docs/cockpit-memory-fragmentation-plan.md：
  *  - §3.3 检索：retrieveCues 打分（runId 3.0 / project 2.0 / 标题关键词 1.5 / 内容 1.0），Top-K 3；
@@ -10,12 +10,12 @@
  *  - 隔离：MemoryStore 构造在 <conductorDir> 下，conductorId 由调用方传入，绝不硬编码 ~/.cockpit；
  *  - 失败不阻塞：本模块所有公开方法都 try/catch 吞异常（写 memory-error.log），失败即退回“无注入/无记忆”。
  *
- * 甄别规则（用户硬要求：绝不把主 Agent 全量内容塞给子任务）：
+ * 甄别规则（用户硬要求：绝不把工作全量内容塞给下级任务）：
  *  1) cue 只取当前任务自己的 project / title / prompt 关键词 / runId；
  *  2) retrieveCues 命中后，再按 match_i 二次筛：只有 project(2.0) / runId(3.0) / 标题关键词(1.5)
  *     及以上的命中才允许注入，纯“内容词重叠”(1.0) 一律淘汰；
  *  3) 排除当前任务自身碎片（避免把任务本身当上下文回灌），最多 3 个、总长 ≤ budgetChars；
- *  4) 主 Agent 的 messages / memory.json 全量内容不进入注入块。
+ *  4) 工作的 messages / memory.json 全量内容不进入注入块。
  */
 const fs = require('fs');
 const path = require('path');
@@ -86,7 +86,7 @@ function tokenize(text, limit) {
 /**
  * 当前任务的线索：project 路径 + runId + 标题关键词（只取本任务自己的信息）。
  * 刻意不取 prompt 正文/泛词——prompt 里到处是“目标/只允许修改/目录”这类词，
- * 会把完全无关的任务也拉成“相关”，违反“绝不把主 Agent 全量内容塞给子任务”。
+ * 会把完全无关的任务也拉成“相关”，违反“绝不把工作全量内容塞给下级任务”。
  */
 function buildTaskCues(run) {
   const r = run || {};
@@ -104,7 +104,7 @@ function buildTaskCues(run) {
   return uniqCues.slice(0, CUE_LIMIT);
 }
 
-/** 一轮主 Agent 消息的线索：首条任务消息/回调文本里的关键词与 run_xxx 标识 */
+/** 一轮工作消息的线索：首条任务消息/回调文本里的关键词与 run_xxx 标识 */
 function buildTurnCues(msg) {
   // T2-fix（方案 B）：剔除系统生成的回调字段 `run=<runId>`——该 run 的激活已由 callbackActivation
   // 按 runId 精确完成，不再参与 turn 线索检索，避免同一回调把同一碎片再命中一次；
@@ -146,8 +146,8 @@ function detectEmphasis(msg, keywords) {
 
 class MemoryIntegration {
   /**
-   * @param {string} conductorDir 该主 Agent 的独立目录（orchestrator.conductorDir(id)）
-   * @param {string} conductorId  主 Agent id（隔离键）
+   * @param {string} conductorDir 该工作的独立目录（orchestrator.conductorDir(id)）
+   * @param {string} conductorId  工作 id（隔离键）
    * @param {object} opts { enabled, budgetChars, maxFragments, retrieveMinScore, relevanceMinMatch, storeFactory, storeOpts }
    */
   constructor(conductorDir, conductorId, opts) {
@@ -319,7 +319,7 @@ class MemoryIntegration {
     }
   }
 
-  /** 派发/唤醒子任务时的激活块：只注入与本任务相关的历史碎片（不含本任务自身碎片） */
+  /** 派发/唤醒下级任务时的激活块：只注入与本任务相关的历史碎片（不含本任务自身碎片） */
   taskActivation(run, info) {
     const o = info || {};
     if (!this.enabled || !run) return '';
@@ -344,7 +344,7 @@ class MemoryIntegration {
     }
   }
 
-  /** 回调动作为激活线索：按 fromRun 的碎片激活（精确 runId 命中），返回激活块（给主 Agent 本轮用） */
+  /** 回调动作为激活线索：按 fromRun 的碎片激活（精确 runId 命中），返回激活块（给工作本轮用） */
   callbackActivation(fromRun, info) {
     const o = info || {};
     const empty = { block: '', activatedIds: [] };
@@ -369,7 +369,7 @@ class MemoryIntegration {
     }
   }
 
-  /** 主 Agent 回合：用本轮消息关键词做线索检索（无关键词/无匹配 → 不注入） */
+  /** 工作回合：用本轮消息关键词做线索检索（无关键词/无匹配 → 不注入） */
   turnActivation(conductor, msg, info) {
     const o = info || {};
     if (!this.enabled) return '';
@@ -411,7 +411,7 @@ class MemoryIntegration {
   }
 
   /**
-   * 主 Agent 回合强调检测（M3b）：用户消息含强调关键词 / 重复事实 → store.markEmphasis
+   * 工作回合强调检测（M3b）：用户消息含强调关键词 / 重复事实 → store.markEmphasis
    * （emphasisCount++、level↑ 封顶 maxLevel、写 hits.jsonl type:'emphasis'），返回激活块（无则 ''）。
    * 只在用户消息路径调用（不进 recall，保证 M3a 只读语义）；无强调词/无相关碎片 → 不写盘。
    */
@@ -448,7 +448,7 @@ class MemoryIntegration {
   }
 
   /**
-   * 只读检索（recall_memory 工具用）：按 query/text 在本主 Agent 自己的碎片里找，
+   * 只读检索（recall_memory 工具用）：按 query/text 在本工作自己的碎片里找，
    * 返回与 T2 一致的“任务记忆激活”块 + 命中碎片 id。
    * - 隔离：只查 this.conductorDir / this.conductorId 的碎片，忽略入参里任何 conductorId/conductorDir；
    * - 只读：不调 store.activate / retrieveCues（不写 hits.jsonl、不改 hitCount/等级/去重状态），不写历史；

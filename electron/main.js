@@ -493,16 +493,18 @@ function wire() {
   h('tunnel:stop', (id) => tunnel.stop(id));
   h('tunnel:remove', (id) => tunnel.remove(id));
 
-  // ---- 总控台 · 全局主 Agent 编排 ----
+  // ---- 总控台 · 全局工作编排 ----
   h('orchestrator:status', () => orchestrator.status());
   h('orchestrator:ensure', () => orchestrator.ensure());
   h('orchestrator:runs', () => orchestrator.listRuns());
   h('orchestrator:dispatch', (opts) => orchestrator.dispatch(opts));
   // 注意：orchestrator:abort 默认单 run（不传 cascade 或非 true 时走 abortRun），显式传 cascade:true 才递归中止整棵子树
   //（与 HTTP POST /cockpit/abort 的默认相反：后者默认级联，只中止单个 run 需 cascade:false）。
-  // orchestrator:abortConductor 则中止该主 Agent 名下全部运行中的 run（静默，不回调主 Agent）。
+  // orchestrator:abortConductor 则中止该工作名下全部运行中的 run（静默，不回调工作）。
   h('orchestrator:abort', (id, opts) => (opts && opts.cascade ? orchestrator.abortRunTree(id, opts) : orchestrator.abortRun(id, opts)));
   h('orchestrator:abortConductor', (conductorId, opts) => orchestrator.abortConductorRuns(conductorId, opts));
+  // 中止主 Agent（工作）当前进行中的回合：UI「中止」按钮随时可点（幂等；无进行中回合返回 aborted: []）
+  h('orchestrator:abortTurn', (conductorId, opts) => orchestrator.abortConductorTurn(conductorId, opts));
   h('orchestrator:log', (id) => orchestrator.runLog(id));
   h('orchestrator:targets', () => orchestrator.targets());
   h('orchestrator:ingest', (input) => orchestrator.ingestTask(input));

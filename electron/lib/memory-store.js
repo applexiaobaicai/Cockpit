@@ -334,7 +334,7 @@ class MemoryStore {
       try {
         const frag = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (!frag || typeof frag !== 'object' || !frag.id || !frag.taskId || frag.schema !== SCHEMA) { this.corruptCount += 1; continue; }
-        if (frag.conductorId !== this.conductorId) { this.corruptCount += 1; continue; } // 隔离：跨主 Agent 碎片拒绝加载
+        if (frag.conductorId !== this.conductorId) { this.corruptCount += 1; continue; } // 隔离：跨工作碎片拒绝加载
         frag.stats = Object.assign({ createdAt: Date.now(), updatedAt: Date.now(), hitCount: 0, lastHitAt: null, level: 1, rawWeight: 1, status: 'active' }, frag.stats || {});
         this.fragments.set(frag.id, frag);
       } catch { this.corruptCount += 1; }
