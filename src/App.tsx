@@ -8,7 +8,6 @@ import Splitter from './components/Splitter';
 import EditorOpenButtons from './components/EditorOpenButtons';
 import OpenTargetsButton from './components/OpenTargetsButton';
 
-const TerminalPanel = lazy(() => import('./components/TerminalPanel'));
 const FileViewer = lazy(() => import('./components/FileViewer'));
 const OrchestratorConsole = lazy(() => import('./components/OrchestratorConsole'));
 const PluginCenter = lazy(() => import('./components/PluginCenter'));
@@ -42,8 +41,6 @@ export default function App() {
   const [branches, setBranches] = useState<Record<string, string | null>>({});
   const [branchModal, setBranchModal] = useState<string | null>(null);
 
-  const [launchQueue, setLaunchQueue] = useState<any[]>([]);
-  const termSeq = useRef(0);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const v = Number(localStorage.getItem('devdeck.sidebarWidth'));
     return v >= 200 && v <= 720 ? v : 280;
@@ -285,7 +282,7 @@ export default function App() {
     const seq = ++selectSeqRef.current;
     setSelected(dir);
     setMainView('project');
-    setTab('terminal');
+    setTab('overview');
     setLogTarget(null); // 日志页签也要跟着切，否则显示上一个工程的服务日志
     api().tools.gitBranch(dir).then((b: string | null) => setBranches((prev) => ({ ...prev, [dir]: b })));
     const d = await api().project.detail(dir);
@@ -374,76 +371,7 @@ export default function App() {
   const closeFile = (p: string) => {
     const next = fileTabs.filter((t) => t.path !== p);
     setFileTabs(next);
-    if (tab === 'file:' + p) setTab(next.length ? 'file:' + next[next.length - 1].path : 'terminal');
-  };
-
-  const resumeSessions = async (items: { id: string; title?: string; dir?: string; agent?: string }[]) => {
-    if (!items.length) return;
-    const targetDir = selected || items.find((i) => i.dir)?.dir || null;
-    if (!targetDir) {
-      toast('请先选择一个工程', true);
-      return;
-    }
-    if (selected !== targetDir && projectMap[targetDir]) {
-      await selectProject(targetDir);
-    } else if (!selected) {
-      setSelected(targetDir);
-      setDetail(await api().project.detail(targetDir));
-    }
-    setMainView('project');
-    const termItems = items.filter((it) => (it.agent || 'opencode') !== 'cursor');
-    const cursorItems = items.filter((it) => it.agent === 'cursor');
-    for (const it of cursorItems) {
-      try {
-        await api().tools.openEditor(it.dir || targetDir, 'cursor');
-      } catch (e: any) {
-        toast('打开 Cursor 失败：' + (e?.message || e), true);
-      }
-    }
-    if (termItems.length) {
-      setTab('terminal');
-      const reqs = termItems.map((it) => {
-        const agent = it.agent || 'opencode';
-        return {
-          token: (termSeq.current += 1),
-          kind: agent,
-          launch:
-            agent === 'omp'
-              ? `omp --resume ${JSON.stringify(it.id)}`
-              : agent === 'pi'
-                ? `pi --resume ${JSON.stringify(it.id)}`
-                : `opencode --session ${JSON.stringify(it.id)}`,
-          title: it.title,
-          cwd: it.dir || targetDir,
-        };
-      });
-      setLaunchQueue((q) => [...q, ...reqs].slice(-50));
-    }
-    const parts = [];
-    if (termItems.length) parts.push(`终端 ${termItems.length} 个`);
-    if (cursorItems.length) parts.push(`Cursor ${cursorItems.length} 个`);
-    toast(parts.length ? `正在恢复：${parts.join('，')}` : '没有可恢复的会话');
-  };
-
-  // 脚本页签：在脚本所在目录下执行脚本（切到「工作」终端，输出可见、可交互）
-  const runScript = (script: { name: string; path: string; executable: boolean }, group: { dir: string }) => {
-    const target = JSON.stringify(script.name);
-    const cmd = script.executable ? `./${target}` : `bash ${target}`;
-    setLaunchQueue((q) =>
-      [
-        ...q,
-        {
-          token: (termSeq.current += 1),
-          kind: 'shell' as const,
-          launch: cmd,
-          title: '▶ ' + script.name,
-          cwd: group.dir,
-        },
-      ].slice(-50),
-    );
-    setMainView('project');
-    setTab('terminal');
-    toast('正在执行脚本：' + script.name);
+    if (tab === 'file:' + p) setTab(next.length ? 'file:' + next[next.length - 1].path : 'overview');
   };
 
   const backendEnv = () => {
@@ -829,7 +757,6 @@ export default function App() {
       items.push({ label: '移除此工作区', onClick: () => removeRoot(p) });
     } else if (isDir) {
       if (projectMap[p]) items.push({ label: '打开为工程', onClick: () => selectProject(p) });
-      if (projectMap[p]) items.push({ label: '打开工作台', onClick: async () => { await selectProject(p); setTab('terminal'); } });
       if (projectMap[p]) items.push({ label: '切换/管理分支…', onClick: () => setBranchModal(p) });
       items.push({ label: '刷新目录', onClick: refreshTree });
       items.push({ label: '从远程拉取工程…', onClick: () => openClone(p) });
@@ -876,7 +803,7 @@ export default function App() {
           <button
             className={'btn small' + (mainView === 'conductor' ? ' primary' : '')}
             onClick={() => setMainView('conductor')}
-            title="多主 Agent 工作台：多个主 Agent 并行会话，派发与调度子 Agent"
+            title="工作台：多个工作并行会话，派发与调度任务"
           >总控台</button>
           <button
             className={'btn small' + (mainView === 'plugins' ? ' primary' : '')}
@@ -886,7 +813,7 @@ export default function App() {
           <button
             className={'btn small' + (mainView === 'skills' ? ' primary' : '')}
             onClick={() => setMainView('skills')}
-            title="Skills 中心：核心与当前主 Agent 私有 skills"
+            title="Skills 中心：核心与当前工作私有 skills"
           >Skills</button>
           <button className="btn small" onClick={addRoot}>+ 工作区</button>
         </div>
@@ -926,8 +853,8 @@ export default function App() {
       <main className="main">
         <div className="topbar">
           <div style={{ overflow: 'hidden', minWidth: 0 }}>
-            <div className="title">{mainView === 'conductor' ? '总控台 · 主 Agent 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || 'Cockpit')}</div>
-            <div className="path">{mainView === 'conductor' ? '多主 Agent 并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 定时任务 / 免费模型羊毛' : mainView === 'skills' ? '核心与主 Agent 私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
+            <div className="title">{mainView === 'conductor' ? '总控台 · 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || 'Cockpit')}</div>
+            <div className="path">{mainView === 'conductor' ? '多个工作并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 定时任务 / 免费模型羊毛' : mainView === 'skills' ? '核心与工作私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
           </div>
           <div className="spacer" />
           {detail && (
@@ -953,7 +880,7 @@ export default function App() {
 
         {mainView === 'project' && (detail || fileTabs.length > 0) && (
           <div className="tabs">
-            {detail && [['terminal', '工作'], ['overview', '服务'], ['scripts', '脚本'], ['frontend', '前端配置'], ['backend', '后端配置'], ['logs', '日志'], ['tools', '工具'], ['tunnels', '隧道'], ['system', '系统自检']].map(([k, label]) => (
+            {detail && [['overview', '服务'], ['scripts', '脚本'], ['frontend', '前端配置'], ['backend', '后端配置'], ['logs', '日志'], ['tools', '工具'], ['tunnels', '隧道'], ['system', '系统自检']].map(([k, label]) => (
               <div key={k} className={'tab' + (tab === k ? ' active' : '')} onClick={() => setTab(k)}>{label}</div>
             ))}
             {fileTabs.map((f) => (
@@ -983,10 +910,10 @@ export default function App() {
           </div>
         )}
 
-        <div className={'content' + (mainView === 'project' && tab === 'terminal' ? ' term-mode' : '') + (mainView === 'project' && tab.startsWith('file:') ? ' file-mode' : '') + (mainView === 'project' && tab === 'logs' ? ' logs-mode' : '') + (mainView === 'conductor' ? ' orch-mode' : '') + (mainView === 'plugins' ? ' plugins-mode' : '') + (mainView === 'skills' ? ' skills-mode' : '')}>
+        <div className={'content' + (mainView === 'project' && tab.startsWith('file:') ? ' file-mode' : '') + (mainView === 'project' && tab === 'logs' ? ' logs-mode' : '') + (mainView === 'conductor' ? ' orch-mode' : '') + (mainView === 'plugins' ? ' plugins-mode' : '') + (mainView === 'skills' ? ' skills-mode' : '')}>
           {mainView === 'conductor' && (
             <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载总控台…</div>}>
-              <OrchestratorConsole toast={toast} selected={selected} onResume={resumeSessions} />
+              <OrchestratorConsole toast={toast} selected={selected} />
             </Suspense>
           )}
 
@@ -1087,7 +1014,6 @@ export default function App() {
                   <span className="mono">{selected ? (branches[selected] || '—') : '—'}</span>
                   <div className="spacer" />
                   {selected && <button className="btn small" onClick={() => setBranchModal(selected)}>切换/管理分支…</button>}
-                  {selected && <button className="btn small primary" onClick={() => setTab('terminal')}>打开工作台</button>}
                 </div>
                 <div className="row"><span className="muted" style={{ width: 90 }}>前端目录</span><span className="mono">{detail.frontendDir || '—'}</span></div>
                 <div className="row"><span className="muted" style={{ width: 90 }}>后端目录</span><span className="mono">{detail.backendDir || '—'}</span></div>
@@ -1095,21 +1021,6 @@ export default function App() {
                 <div className="row"><span className="muted" style={{ width: 90 }}>包管理器</span><span>{detail.packageManager}</span></div>
               </div>
             </>
-          )}
-
-          {/* 终端组件常驻挂载（仅在「工作」页签可见），切换页签/工程都不销毁，
-              以保留每个会话的完整 scrollback、滚动位置与终端状态 */}
-          {detail && (
-            <div className={'term-keep' + (mainView === 'project' && tab === 'terminal' ? '' : ' hidden')}>
-              <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载终端…</div>}>
-                <TerminalPanel
-                  project={detail.dir}
-                  projectName={detail.name}
-                  toast={toast}
-                  queue={launchQueue}
-                />
-              </Suspense>
-            </div>
           )}
 
           {mainView === 'project' && detail && tab === 'frontend' && (
@@ -1261,7 +1172,6 @@ export default function App() {
               projectDir={selected || detail.dir}
               reloadToken={reloadToken}
               toast={toast}
-              onRun={runScript}
             />
           )}
 

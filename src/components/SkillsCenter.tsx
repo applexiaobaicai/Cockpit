@@ -179,7 +179,7 @@ export default function SkillsCenter({
 
   const openNew = (scope: SkillScope) => {
     if (scope === 'private' && !cid) {
-      const msg = '未选择当前主 Agent，无法新建私有 skill';
+      const msg = '未选择当前工作，无法新建私有 skill';
       setError(msg);
       toast?.(msg, true);
       return;
@@ -218,7 +218,7 @@ export default function SkillsCenter({
       return;
     }
     if (f.scope === 'private' && !cid) {
-      const msg = '未选择当前主 Agent，无法保存私有 skill';
+      const msg = '未选择当前工作，无法保存私有 skill';
       setFormError(msg);
       return;
     }
@@ -267,8 +267,8 @@ export default function SkillsCenter({
 
   const toggleSkill = async (scope: SkillScope, s: Skill, enabled: boolean) => {
     if (scope === 'private' && !cid) {
-      setError('未选择当前主 Agent，无法操作私有 skill');
-      toast?.('未选择当前主 Agent，无法操作私有 skill', true);
+      setError('未选择当前工作，无法操作私有 skill');
+      toast?.('未选择当前工作，无法操作私有 skill', true);
       return;
     }
     const key = scope + ':' + s.id;
@@ -290,8 +290,8 @@ export default function SkillsCenter({
 
   const removeSkill = async (scope: SkillScope, s: Skill) => {
     if (scope === 'private' && !cid) {
-      setError('未选择当前主 Agent，无法删除私有 skill');
-      toast?.('未选择当前主 Agent，无法删除私有 skill', true);
+      setError('未选择当前工作，无法删除私有 skill');
+      toast?.('未选择当前工作，无法删除私有 skill', true);
       return;
     }
     const label = scope === 'core' ? '核心' : '私有';
@@ -380,7 +380,7 @@ export default function SkillsCenter({
   };
 
   const total = core.length + priv.length;
-  const formScopeLabel = form ? (form.scope === 'core' ? '核心' : `私有 · ${cid || '(未选择主 Agent)'}`) : '';
+  const formScopeLabel = form ? (form.scope === 'core' ? '核心' : `私有 · ${cid || '(未选择工作)'}`) : '';
   const adding = !!form && !form.isNew && !!form.id && form.id.trim() !== form.originalId;
 
   return (
@@ -389,7 +389,7 @@ export default function SkillsCenter({
         <div>
           <div className="sched-title">Skills 中心</div>
           <div className="muted">
-            核心 skills 位于 skills/（随 Git 版本化）；私有 skills 仅当前主 Agent 可见。启用的 skill 会注入 Agent 提示词。
+            核心 skills 位于 skills/（随 Git 版本化）；私有 skills 仅当前工作可见。启用的 skill 会注入 Agent 提示词。
           </div>
         </div>
         <div className="spacer" />
@@ -429,7 +429,7 @@ export default function SkillsCenter({
                 + 新建
               </button>
             </div>
-            <div className="skills-group-sub">skills/ · 所有主 Agent 与子 Agent 共享</div>
+            <div className="skills-group-sub">skills/ · 所有工作与任务共享</div>
             {core.length === 0 && !loading && (
               <div className="skills-group-empty">
                 还没有核心 skill。在 <span className="mono">skills/</span> 下新建你的第一个核心 skill。
@@ -440,26 +440,26 @@ export default function SkillsCenter({
 
           <div className="skills-group">
             <div className="skills-group-head">
-              <span className="skills-group-title">当前主 Agent 私有 Skills</span>
+              <span className="skills-group-title">当前工作私有 Skills</span>
               <span className="pill">{priv.length}</span>
               <div className="spacer" />
               <button
                 className="btn small"
                 onClick={() => openNew('private')}
                 disabled={!cid || saving}
-                title={!cid ? '未选择当前主 Agent' : '新建私有 skill'}
+                title={!cid ? '未选择当前工作' : '新建私有 skill'}
               >
                 + 新建
               </button>
             </div>
-            <div className="skills-group-sub">{cid ? `主 Agent：${cid}` : '未选择当前主 Agent'}</div>
+            <div className="skills-group-sub">{cid ? `工作：${cid}` : '未选择当前工作'}</div>
             {!cid ? (
               <div className="skills-group-empty">
-                未选择当前主 Agent，无法读取或新建私有 skill。请先在总控台选择或创建一个主 Agent。
+                未选择当前工作，无法读取或新建私有 skill。请先在总控台选择或创建一个工作。
               </div>
             ) : priv.length === 0 && !loading ? (
               <div className="skills-group-empty">
-                当前主 Agent 还没有私有 skill。点击上方「+ 新建」创建第一个私有 skill。
+                当前工作还没有私有 skill。点击上方「+ 新建」创建第一个私有 skill。
               </div>
             ) : (
               priv.map((s) => renderItem('private', s))

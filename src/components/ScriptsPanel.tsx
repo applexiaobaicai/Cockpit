@@ -18,11 +18,10 @@ interface Props {
   projectDir: string;
   reloadToken?: number;
   toast: (msg: string, err?: boolean) => void;
-  onRun: (script: ScriptItem, group: ScriptGroup) => void;
 }
 
 /** 脚本页签：扫描工程内脚本并按所在目录分组，点击在脚本目录下执行 */
-export default function ScriptsPanel({ projectDir, reloadToken, toast, onRun }: Props) {
+export default function ScriptsPanel({ projectDir, reloadToken, toast }: Props) {
   const [groups, setGroups] = useState<ScriptGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
@@ -88,18 +87,10 @@ export default function ScriptsPanel({ projectDir, reloadToken, toast, onRun }: 
             <div className="script-row" key={s.path}>
               <span className="script-name mono" title={s.path}>{s.name}</span>
               {!s.executable && <span className="badge" title="没有可执行位，将用 bash 执行">非可执行</span>}
-              <div className="spacer" />
-              <button className="btn small primary" onClick={() => onRun(s, g)} title={`在 ${g.dir} 下执行 ${s.name}`}>
-                运行
-              </button>
             </div>
           ))}
         </div>
       ))}
-
-      <div className="muted" style={{ marginTop: 8, fontSize: 11 }}>
-        点击「运行」会切到「工作」终端，在脚本所在目录下执行（非可执行脚本用 bash 运行）。
-      </div>
     </div>
   );
 }

@@ -95,7 +95,7 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
   const load = useCallback(
     async (silent = false) => {
       try {
-        // 当前主 Agent（conductor）→ 只读它自己的 runs
+        // 当前工作（conductor）→ 只读它自己的 runs
         let cid = '';
         try {
           const c: any = await api()?.orchestrator?.conductors?.();
@@ -145,7 +145,7 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
         <div>
           <div className="sched-title">Token 吞吐量</div>
           <div className="muted">
-            实时统计正在运行的子 Agent 每秒产出 token（数据源：运行日志带时间戳的 [usage] 行；口径 = output tokens / 秒）
+            实时统计正在运行的任务每秒产出 token（数据源：运行日志带时间戳的 [usage] 行；口径 = output tokens / 秒）
           </div>
         </div>
         <div className="spacer" />
@@ -185,7 +185,7 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
         <div className="usage-card">
           <div className="muted">活跃运行</div>
           <div className="usage-card-val">{activeRuns.length}</div>
-          <div className="muted mono">主 Agent：{conductorId || d?.conductorId || '—'}</div>
+          <div className="muted mono">工作：{conductorId || d?.conductorId || '—'}</div>
         </div>
       </div>
 
@@ -233,7 +233,7 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
             {activeRuns.length === 0 && (
               <tr>
                 <td colSpan={5} className="muted">
-                  当前没有正在运行的子 Agent。
+                  当前没有正在运行的任务。
                 </td>
               </tr>
             )}

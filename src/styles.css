@@ -63,13 +63,6 @@ body.resizing * { cursor: col-resize !important; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); background: var(--bg2); border: 1px solid var(--border); border-bottom-color: var(--bg2); margin-bottom: -1px; }
 .content { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 16px; }
-.content.term-mode {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 10px;
-  min-height: 0;
-}
 
 .btn { border: 1px solid var(--border); background: var(--bg3); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
 .btn:hover { border-color: var(--accent); }
@@ -185,8 +178,6 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 
 
 /* 内嵌终端（PTY / xterm） */
-.term-keep { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-.term-keep.hidden { display: none; }
 .term-wrap { display: flex; flex-direction: column; gap: 8px; flex: 1; height: auto; min-height: 0; min-width: 0; overflow: hidden; }
 .term-wrap .term-hint { flex: none; }
 .term-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
@@ -325,7 +316,7 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .script-row:hover { background: var(--bg3); }
 .script-name { flex: none; }
 
-/* 总控台 · 多主 Agent 工作台 */
+/* 总控台 · 多个工作并行工作台 */
 .content.orch-mode { padding: 0; overflow: hidden; display: flex; min-height: 0; }
 .orch-workbench { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .orch-cid-input { width: 110px; font-size: 12px; padding: 1px 4px; }
@@ -659,7 +650,7 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .sched .pill.warn { color: var(--yellow, #d9a84c); border-color: var(--yellow, #d9a84c); }
 .sched .pill.run { color: var(--accent); border-color: var(--accent); }
 
-/* 用量指标（子 Agent 看板 / 用量统计面板） */
+/* 用量指标（任务看板 / 用量统计面板） */
 .orch-usage { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; font-size: 10.5px; }
 .orch-usage-summary { margin: 0 0 8px; padding: 5px 7px; border: 1px dashed var(--border); border-radius: 8px; background: rgba(79, 140, 255, .06); }
 .usage-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); white-space: nowrap; }
@@ -721,3 +712,22 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .tput-title { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tput-pill { display: inline-block; padding: 1px 7px; border-radius: 8px; font-size: 10.5px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); white-space: nowrap; }
 .tput-pill.running { color: var(--accent); border-color: var(--accent); }
+
+/* 二级任务区域（工作 tab 行正下方，二级会话 tab 比工作 tab 小一号） */
+.orch-sub-tabs { display: flex; align-items: center; gap: 4px; padding: 4px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; flex: none; background: var(--bg2); min-height: 26px; }
+.orch-sub-tabs::-webkit-scrollbar { height: 5px; }
+.orch-sub-tab { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; padding: 2px 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--text2); font-size: 11px; cursor: pointer; }
+.orch-sub-tab:hover { color: var(--text); background: var(--bg3); }
+.orch-sub-tab.active { color: var(--text); background: var(--bg3); border-color: var(--accent); }
+.orch-sub-tab-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orch-sub-add { flex: none; padding: 2px 8px; border: 1px dashed var(--border); border-radius: 5px; background: transparent; color: var(--text2); font-size: 11px; cursor: pointer; }
+.orch-sub-add:hover { color: var(--text); border-color: var(--accent); }
+.orch-run-continue { flex: none; }
+/* 二级会话 tab 的任务列表（标题 + 状态 + 工具/项目；无任务时给空态提示） */
+.orch-sub-tab-count { display: inline-block; min-width: 14px; padding: 0 4px; border-radius: 7px; background: var(--bg3); color: var(--text2); font-size: 10px; line-height: 14px; text-align: center; }
+.orch-sub-runs { display: flex; flex-direction: column; gap: 2px; padding: 3px 10px 5px; border-bottom: 1px solid var(--border); background: var(--bg2); flex: none; }
+.orch-sub-run { display: flex; align-items: center; gap: 6px; font-size: 11px; min-width: 0; }
+.orch-sub-run-title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orch-sub-run-status { flex: none; }
+.orch-sub-run-proj { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+.orch-sub-empty { font-size: 11px; padding: 1px 0; }

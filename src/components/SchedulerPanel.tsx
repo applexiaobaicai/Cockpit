@@ -199,7 +199,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
         <div>
           <div className="sched-title">定时任务</div>
           <div className="muted">
-            统一调度：定时生成主 Agent 任务 / 薅免费模型羊毛 · 免费模型自动发现 {state.freeTargets?.total || 0} 个（可用{' '}
+            统一调度：定时生成工作任务 / 薅免费模型羊毛 · 免费模型自动发现 {state.freeTargets?.total || 0} 个（可用{' '}
             {state.freeTargets?.available ?? state.freeTargets?.total ?? 0} 个） · 已启用定时 {enabledCount} 个 · 正在执行 {runningCount} 个
           </div>
         </div>
@@ -219,12 +219,12 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
           <div className="grid2">
             <label className="field">
               <span>任务名称</span>
-              <input value={newJob.name} placeholder="例如：每日主 Agent 巡检 / 薅免费模型羊毛" onChange={(e) => setNewJob((j) => ({ ...j, name: e.target.value }))} />
+              <input value={newJob.name} placeholder="例如：每日工作巡检 / 薅免费模型羊毛" onChange={(e) => setNewJob((j) => ({ ...j, name: e.target.value }))} />
             </label>
             <label className="field">
               <span>任务类型</span>
               <select value={newJob.type} onChange={(e) => setNewJob((j) => ({ ...j, type: e.target.value }))}>
-                <option value="conductor-task">主 Agent 任务（生成任务交给主 Agent）</option>
+                <option value="conductor-task">工作任务（生成任务交给工作）</option>
                 <option value="free-model-farm">薅免费模型羊毛（调用免费模型保活）</option>
               </select>
             </label>
@@ -245,7 +245,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
             )}
           </div>
           <label className="field">
-            <span>{newJob.type === 'free-model-farm' ? '发送给免费模型的提示词' : '要交给主 Agent 的任务内容'}</span>
+            <span>{newJob.type === 'free-model-farm' ? '发送给免费模型的提示词' : '要交给工作的任务内容'}</span>
             <textarea
               value={newJob.prompt}
               placeholder={newJob.type === 'free-model-farm' ? '这是一次免费额度保活调用，请只回复：ok' : '例如：巡检所有工作区 git 状态并汇总'}
@@ -261,7 +261,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
           <div key={j.id} className={'sched-job' + (j.running ? ' running' : '')}>
             <div className="sched-job-head">
               <span className="sched-job-name">{j.name}</span>
-              <span className="pill">{j.type === 'free-model-farm' ? '免费模型羊毛' : '主 Agent 任务'}</span>
+              <span className="pill">{j.type === 'free-model-farm' ? '免费模型羊毛' : '工作任务'}</span>
               {j.type === 'free-model-farm' && (
                 <span className="pill">
                   可用 {state.freeTargets?.available ?? state.freeTargets?.total ?? 0} / 共 {state.freeTargets?.total || 0}
@@ -345,7 +345,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
                 <textarea
                   key={`${j.id}:${j.prompt}`}
                   defaultValue={j.prompt}
-                  placeholder="定时生成并交给主 Agent 的任务内容"
+                  placeholder="定时生成并交给工作的任务内容"
                   onBlur={(e) => {
                     if (e.target.value !== j.prompt) saveJob({ id: j.id, prompt: e.target.value });
                   }}

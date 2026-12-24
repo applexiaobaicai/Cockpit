@@ -87,7 +87,7 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
         <div>
           <div className="sched-title">用量统计</div>
           <div className="muted">
-            子 Agent 运行日志解析：上下文占用、缓存命中率与 token 明细（口径见 usage.js）。
+            任务运行日志解析：上下文占用、缓存命中率与 token 明细（口径见 usage.js）。
           </div>
         </div>
         <div className="spacer" />
@@ -105,7 +105,13 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
               <div className="muted">整体缓存命中率</div>
               <div className="usage-card-val">{fmtPct(s.cacheHitRate)}</div>
               <div className="muted mono">
-                缓存读 {fmtTokens(s.cacheRead)} / 输入 {fmtTokens(s.input)} · 写 {fmtTokens(s.cacheWrite)}
+                输入缓存（缓存读） {fmtTokens(s.cacheRead)}
+              </div>
+              <div className="muted mono">
+                输出缓存（缓存写） {fmtTokens(s.cacheWrite)}
+              </div>
+              <div className="muted mono">
+                输入 {fmtTokens(s.input)}
               </div>
             </div>
             <div className="usage-card">
@@ -147,6 +153,12 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
                   <div className="orch-usage" title={`${r.id}\n${r.project || ''}`}>
                     <span className="usage-chip">
                       缓存命中 <b>{fmtPct(r.usage.cacheHitRate)}</b>
+                    </span>
+                    <span className="usage-chip">
+                      输入缓存（缓存读） <b>{fmtTokens(r.usage.cacheRead)}</b>
+                    </span>
+                    <span className="usage-chip">
+                      输出缓存（缓存写） <b>{fmtTokens(r.usage.cacheWrite)}</b>
                     </span>
                     <span className="usage-chip">
                       上下文 <b>{fmtTokens(r.usage.contextTokens)}</b>

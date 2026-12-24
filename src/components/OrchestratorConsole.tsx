@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import RichMarkdown, { ChatImage } from './RichMarkdown';
 import { Modal } from './Modal';
+import SessionPicker, { type ResumeItem } from './SessionPicker';
 import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
 
 const api = () => window.devdeck;
@@ -54,7 +55,6 @@ interface CurUserMsg {
 interface Props {
   toast: (msg: string, err?: boolean) => void;
   selected?: string | null;
-  onResume?: (items: { id: string; title?: string; dir?: string; agent?: string }[]) => void;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -106,6 +106,8 @@ function RunUsage({ usage, running }: { usage?: UsageInfo | null; running?: bool
   return (
     <div className="orch-usage" title={usageTip(usage)}>
       <span className="usage-chip">缓存命中 <b>{fmtPct(usage.cacheHitRate)}</b></span>
+      <span className="usage-chip">输入缓存（缓存读） <b>{fmtTokens(usage.cacheRead)}</b></span>
+      <span className="usage-chip">输出缓存（缓存写） <b>{fmtTokens(usage.cacheWrite)}</b></span>
       <span className="usage-chip">上下文 <b>{fmtTokens(usage.contextTokens)}</b></span>
       <span className="muted">
         {usage.steps} 步 · 总计 {fmtTokens(usage.total)}
@@ -336,7 +338,7 @@ const Composer = memo(function Composer({ onSend, toast }: ComposerProps) {
       <div className="orch-input">
         <textarea
           value={input}
-          placeholder="给主 Agent 下指令，支持粘贴/拖拽图片和文件（也可点 📎 选择）…"
+          placeholder="给本工作下指令，支持粘贴/拖拽图片和文件（也可点 📎 选择）…"
           onChange={(e) => setInput(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={(e) => {
@@ -462,10 +464,10 @@ const MessageRow = memo(
         {isCallback ? (
           <div className="orch-cb-head">
             <span className="orch-cb-badge">回归结果</span>
-            <span className="orch-cb-sub">{/^\[子任务回调\]/.test(msg.text) ? '子任务回调' : '子任务完成回调'}</span>
+            <span className="orch-cb-sub">{/^\[子任务回调\]/.test(msg.text) ? '任务回调' : '任务完成回调'}</span>
           </div>
         ) : (
-          <div className="orch-role">{msg.role === 'user' ? '你' : msg.role === 'system' ? '系统' : '主 Agent'}</div>
+          <div className="orch-role">{msg.role === 'user' ? '你' : msg.role === 'system' ? '系统' : '工作'}</div>
         )}
         <div className="orch-text">
           {msg.role === 'user' ? (
@@ -486,6 +488,19 @@ const MessageRow = memo(
   (a, b) => a.msg === b.msg
 );
 
+interface SubTab {
+  /** 二级 tab 唯一 id（= 会话 id） */
+  id: string;
+  /** 复用的既有 Agent 会话 id（dispatch 的 sessionId） */
+  sessionId: string;
+  title: string;
+  /** 该会话所属工程目录（续跑 run 的 project） */
+  dir: string;
+  /** 会话对应的工具（取不到时 dispatch 用后端默认值 direct） */
+  agent?: string;
+  /** 该会话对应的任务（run）id 列表；渲染时用 runs state 实时解析，状态始终取最新 */
+  runIds: string[];
+}
 interface ConductorInfo {
   id: string;
   name: string;
@@ -514,7 +529,7 @@ interface StreamState {
   images: any[];
 }
 
-export default function OrchestratorConsole({ toast, onResume }: Props) {
+export default function OrchestratorConsole({ toast, selected }: Props) {
   const [starting, setStarting] = useState(true);
   const [ready, setReady] = useState(false);
   const [statusErr, setStatusErr] = useState('');
@@ -536,6 +551,8 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
   activeCidRef.current = activeCid;
   const [streams, setStreams] = useState<Record<string, StreamState>>({});
   const stream = activeCid ? streams[activeCid] || null : null;
+  // 主 Agent 当前回合「中止」按钮的请求进行中态（disabled 防重复点击；后端亦幂等）
+  const [abortTurnBusy, setAbortTurnBusy] = useState(false);
   const [nowTs, setNowTs] = useState(Date.now());
 
   const [showLog, setShowLog] = useState<string | null>(null);
@@ -550,6 +567,11 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
   const [sessSel, setSessSel] = useState<any>(null);
   const [sessErr, setSessErr] = useState('');
   const [favIds, setFavIds] = useState<Set<string>>(new Set());
+
+  // 二级任务区域：按「工作」(conductor id) 分组的二级会话 tab；仅在用过「恢复会话…」后才有内容
+  const [subTabs, setSubTabs] = useState<Record<string, SubTab[]>>({});
+  const [activeSubId, setActiveSubId] = useState<Record<string, string>>({});
+  const [resumePickerOpen, setResumePickerOpen] = useState(false);
 
   useEffect(() => {
     api()
@@ -883,7 +905,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
             /* ignore */
           }
         }
-        if (!list.length) list = [{ id: 'conductor', name: '主 Agent' }];
+        if (!list.length) list = [{ id: 'conductor', name: '工作' }];
         if (!alive) return;
         const aid = list.some((c) => c.id === backendActive) ? backendActive : list[0].id;
         activeCidRef.current = aid;
@@ -990,6 +1012,10 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           patchStream(cid, e.runId, (s) => ({ ...s, images: [...(s.images || []), p.image] }));
         } else if (p.kind === 'error') {
           patchStream(cid, e.runId, (s) => ({ ...s, error: String(p.error || '运行出错'), active: false }));
+        } else if (p.kind === 'aborted') {
+          // 用户主动中止当前回合：不当成失败（不写 error / 不写半截回复），只把该流落成非 active
+          // patchStream 内已校验 s.runId === e.runId，迟到的旧代次 chunk 不会重新点亮 active
+          patchStream(cid, e.runId, (s) => ({ ...s, active: false, status: undefined, error: '' }));
         } else if (p.kind === 'done') {
           patchStream(cid, e.runId, (s) => {
             if (s.error) return { ...s, active: false, status: undefined };
@@ -1025,7 +1051,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     return () => clearInterval(t);
   }, [starting, loadMessages, loadStatus, refreshConductors]);
 
-  // 切回工作台 / 切换主 Agent 页签后，始终滚动到会话内容底部
+  // 切回工作台 / 切换工作页签后，始终滚动到会话内容底部
   useEffect(() => {
     if (!activeCid) return;
     stickRef.current = true;
@@ -1073,7 +1099,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
 
   const createConductor = async () => {
     if (!hasMultiConductors()) {
-      toast('新增主 Agent 需重启 Cockpit 后生效（主进程代码已更新）', true);
+      toast('新增工作需重启 Cockpit 后生效（主进程代码已更新）', true);
       return;
     }
     try {
@@ -1090,9 +1116,9 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
       setEditingCid(c.id);
       setEditingWhere('tab');
       setEditingName(c.name || '');
-      toast('已新建主 Agent：' + (c.name || c.id));
+      toast('已新建工作：' + (c.name || c.id));
     } catch (e: any) {
-      toast('新建主 Agent 失败：' + (e?.message || e), true);
+      toast('新建工作失败：' + (e?.message || e), true);
     }
   };
 
@@ -1193,7 +1219,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     try {
       const c = await api().orchestrator.conductorRename(id, next);
       setConductors((prev) => prev.map((x) => (x.id === id ? { ...x, ...c } : x)));
-      toast('已重命名主 Agent：' + (c?.name || next));
+      toast('已重命名工作：' + (c?.name || next));
     } catch (e: any) {
       const m = String(e?.message || e);
       toast(
@@ -1206,7 +1232,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
   const deleteConductor = async (c: ConductorInfo, e: any) => {
     e.stopPropagation();
     if (conductors.length <= 1) {
-      toast('至少保留一个主 Agent', true);
+      toast('至少保留一个工作会话', true);
       return;
     }
     if (!hasMultiConductors()) return;
@@ -1214,10 +1240,10 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
       runs.some((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running') ||
       !!(streams[c.id] && streams[c.id].active);
     if (busy) {
-      toast('该主 Agent 有正在运行的任务，暂不能删除', true);
+      toast('该工作有正在运行的任务，暂不能删除', true);
       return;
     }
-    if (!window.confirm(`归档主 Agent「${c.name}」？对话历史会移入归档保留，可在「归档」中恢复；子任务运行记录不受影响。`)) return;
+    if (!window.confirm(`归档工作「${c.name}」？对话历史会移入归档保留，可在「归档」中恢复；下级任务运行记录不受影响。`)) return;
     try {
       const r = await api().orchestrator.conductorDelete(c.id);
       if (!r?.ok) {
@@ -1241,7 +1267,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           scheduleScrollBottom(true);
         }
       }
-      toast('已归档主 Agent：' + c.name);
+      toast('已归档工作：' + c.name);
     } catch (e: any) {
       toast('删除失败：' + (e?.message || e), true);
     }
@@ -1259,23 +1285,23 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     }
     const isActive = conductors.some((x) => x.id === c.id);
     if (isActive && conductors.length <= 1) {
-      toast('至少保留一个主 Agent，无法彻底删除最后一个', true);
+      toast('至少保留一个工作会话，无法彻底删除最后一个', true);
       return;
     }
     const busy =
       runs.some((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running') ||
       !!(streams[c.id] && streams[c.id].active);
     if (busy) {
-      toast('该主 Agent 还有运行中的任务，请先中止后再彻底删除', true);
+      toast('该工作还有运行中的任务，请先中止后再彻底删除', true);
       return;
     }
     const ok = window.confirm(
-      `彻底删除主 Agent「${c.name}」？\n\n⚠ 不可恢复：将物理删除磁盘数据，无法找回。\n\n将删除：\n` +
+      `彻底删除工作「${c.name}」？\n\n⚠ 不可恢复：将物理删除磁盘数据，无法找回。\n\n将删除：\n` +
         `· 对话历史、长期记忆与元数据：~/.cockpit/orchestrator/conductors/${c.id}/\n` +
         `· 归档副本（如有）：~/.cockpit/orchestrator/conductors/_archive/ 下对应目录\n` +
-        `· 全部子任务运行记录与日志：~/.cockpit/orchestrator/logs/<runId>.log 及运行时记录\n` +
-        `· 该主 Agent 对话中上传的附件：~/.cockpit/orchestrator/uploads/ 下对应文件\n` +
-        `· 主 Agent 索引条目（conductors.json）与总线令牌\n\n` +
+        `· 全部下级任务运行记录与日志：~/.cockpit/orchestrator/logs/<runId>.log 及运行时记录\n` +
+        `· 该工作对话中上传的附件：~/.cockpit/orchestrator/uploads/ 下对应文件\n` +
+        `· 工作索引条目（conductors.json）与总线令牌\n\n` +
         `不删除：项目工程文件、OpenCode 项目会话库、共享 workspace。`,
     );
     if (!ok) return;
@@ -1308,7 +1334,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
         }
       }
       const extra = Array.isArray(r.warnings) && r.warnings.length ? '（警告：' + r.warnings.join('；') + '）' : '';
-      toast((r.alreadyDeleted ? '主 Agent 数据已不存在（幂等）：' : '已彻底删除主 Agent：') + c.name + extra);
+      toast((r.alreadyDeleted ? '工作数据已不存在（幂等）：' : '已彻底删除工作：') + c.name + extra);
     } catch (err: any) {
       toast('彻底删除失败：' + (err?.message || err), true);
     }
@@ -1342,7 +1368,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
       await refreshConductors();
       await refreshArchived();
       setShowArchive(false);
-      toast('已恢复主 Agent：' + (c.name || c.id));
+      toast('已恢复工作：' + (c.name || c.id));
     } catch (e: any) {
       toast('恢复失败：' + (e?.message || e), true);
     }
@@ -1378,7 +1404,44 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     }
   };
 
-  // 级联收集子孙 run（与后端 descendantRunIds 同规则：只在本主 Agent 内、visited 防循环、深度上限 32）
+  // 中止主 Agent（工作）当前进行中的回合：随时可点。
+  // 先本地乐观把该流置非 active（避免点完仍显示生成中），再调 IPC；后端 emit aborted + done 收尾（幂等）
+  const abortTurn = async (cid: string) => {
+    if (abortTurnBusy) return;
+    const cur = cid ? streams[cid] : null;
+    if (!cur || !cur.active) return;
+    const runId = cur.runId;
+    if (typeof api()?.orchestrator?.abortTurn !== 'function') {
+      toast('中止当前回合需重启 Cockpit 后生效（主进程新增了该接口）：请完整退出并重启', true);
+      return;
+    }
+    setAbortTurnBusy(true);
+    setStreams((prev) => {
+      const s = prev[cid];
+      if (!s || s.runId !== runId) return prev;
+      return { ...prev, [cid]: { ...s, active: false, status: undefined } };
+    });
+    try {
+      const res = await api().orchestrator.abortTurn(cid, { reason: '用户中止当前回合' });
+      if (res && res.ok === false) {
+        toast('中止失败：' + (res.error || ''), true);
+        return;
+      }
+      toast('已中止当前回合');
+    } catch (e: any) {
+      // 中止请求本身失败：把该流恢复成 active，避免停在「半截内容且不可再点」
+      setStreams((prev) => {
+        const s = prev[cid];
+        if (!s || s.runId !== runId) return prev;
+        return { ...prev, [cid]: { ...s, active: true } };
+      });
+      toast('中止失败：' + (e?.message || e), true);
+    } finally {
+      setAbortTurnBusy(false);
+    }
+  };
+
+  // 级联收集子孙 run（与后端 descendantRunIds 同规则：只在本工作内、visited 防循环、深度上限 32）
   const descendantRunsOf = (id: string, scope: Run[]): Run[] => {
     const out: Run[] = [];
     const seen = new Set<string>([id]);
@@ -1426,7 +1489,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     }
   };
 
-  // 中止某主 Agent 下全部运行中的子任务（带确认 + 运行中计数）
+  // 中止某工作下全部运行中的下级任务（带确认 + 运行中计数）
   const abortConductor = async (c: ConductorInfo, e: any) => {
     try {
       e?.stopPropagation?.();
@@ -1435,26 +1498,26 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     }
     const runningRuns = runs.filter((r) => (r.conductorId || 'conductor') === c.id && r.status === 'running');
     if (!runningRuns.length) {
-      toast('该主 Agent 没有运行中的子任务', true);
+      toast('该工作没有运行中的下级任务', true);
       return;
     }
     if (typeof api()?.orchestrator?.abortConductor !== 'function') {
-      toast('中止全部子任务需重启 Cockpit 后生效（主进程新增了该接口）：请完整退出并重启', true);
+      toast('中止全部下级任务需重启 Cockpit 后生效（主进程新增了该接口）：请完整退出并重启', true);
       return;
     }
     const msg =
-      `中止主 Agent「${c.name}」下全部运行中的子任务（${runningRuns.length} 个）？\n\n` +
+      `中止工作「${c.name}」下全部运行中的下级任务（${runningRuns.length} 个）？\n\n` +
       `· 其子孙 run 一并中止\n` +
       `· 已结束（完成/已中止/出错）的任务不受影响\n` +
       `· 被中止的任务不会回调唤醒、不会自动重启`;
     if (!window.confirm(msg)) return;
     try {
-      const res = await api().orchestrator.abortConductor(c.id, { reason: '用户中止本主 Agent 全部子任务' });
+      const res = await api().orchestrator.abortConductor(c.id, { reason: '用户中止本工作全部下级任务' });
       if (res && res.ok === false) {
         toast('中止失败：' + (res.error || ''), true);
         return;
       }
-      toast(`已中止 ${(res && (res.count ?? (res.aborted || []).length)) || 0} 个运行中的子任务`);
+      toast(`已中止 ${(res && (res.count ?? (res.aborted || []).length)) || 0} 个运行中的下级任务`);
     } catch (err: any) {
       toast('中止失败：' + (err?.message || err), true);
     }
@@ -1477,17 +1540,17 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
     try {
       const task = await api().orchestrator.ingest(raw);
       if (task?.kind === 'deeplink') {
-        toast('这是深链，无法自动读取正文；已把链接发给主 Agent，请补充说明');
+        toast('这是深链，无法自动读取正文；已把链接发给工作，请补充说明');
       }
       const brief =
         `[任务源]\n来源: ${task?.url || raw}\n标题: ${task?.title || ''}\n` +
         (task?.error ? `抓取问题: ${task.error}\n` : '') +
         `正文:\n${(task?.text || '').slice(0, 6000)}\n\n` +
-        `请把它拆解为可执行子任务，并派发到合适的工程项目目录；完成后总结。`;
+        `请把它拆解为可执行下级任务，并派发到合适的工程项目目录；完成后总结。`;
       const cid = activeCidRef.current || 'conductor';
       await api().orchestrator.send({ conductorId: cid, text: brief });
       setTaskSrc('');
-      toast('已交给主 Agent 拆解');
+      toast('已交给工作拆解');
       setTimeout(() => loadMessages(cid, true), 500);
     } catch (e: any) {
       toast('读取任务源失败：' + (e?.message || e), true);
@@ -1511,20 +1574,110 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
       contextTokens += u.contextTokens || 0;
     }
     const denom = input + cacheRead + cacheWrite;
-    return { cacheHitRate: denom > 0 ? cacheRead / denom : null, contextTokens, count: usageRuns.length };
+    return { cacheHitRate: denom > 0 ? cacheRead / denom : null, cacheRead, cacheWrite, contextTokens, count: usageRuns.length };
   })();
   const activeConductor = conductors.find((c) => c.id === activeCid);
-  const activeName = activeConductor?.name || '主 Agent';
+  const activeName = activeConductor?.name || '工作';
   const filteredSess = sessList.filter((s) => {
     if (sessProject === '__fav__') return favIds.has(s.id);
     return !sessProject || s.project === sessProject;
   });
 
+  // 二级会话 tab 的任务列表：按该 tab 承载的 runIds 从 runs state 实时解析（无任务时为空数组）
+  const activeSubCid = activeCid || 'conductor';
+  const activeSub = (subTabs[activeSubCid] || []).find((t) => t.id === activeSubId[activeSubCid]) || null;
+  const activeSubRunIds = activeSub ? activeSub.runIds || [] : [];
+  const activeSubRuns = activeSub ? runs.filter((r) => activeSubRunIds.includes(r.id)) : [];
+
+  // 二级会话 tab 统一入口：按「工作」(conductor id) 分组写入 subTabs（同一 sessionId 已存在则只切过去，不重复新增）
+  const mergeSubTab = (cid: string, sub: SubTab) => {
+    setSubTabs((prev) => {
+      const cur = prev[cid] || [];
+      const idx = cur.findIndex((t) => t.sessionId === sub.sessionId);
+      if (idx < 0) return { ...prev, [cid]: [...cur, sub] };
+      // 已存在同 sessionId 的 tab：合并/补全任务列表（按 run id 去重），新数据覆盖旧摘要，保留已有非空目录
+      const old = cur[idx];
+      const runIds = Array.from(new Set([...(old.runIds || []), ...(sub.runIds || [])]));
+      const nextSub: SubTab = { ...old, ...sub, dir: old.dir || sub.dir, runIds };
+      const next = cur.slice();
+      next[idx] = nextSub;
+      return { ...prev, [cid]: next };
+    });
+    setActiveSubId((prev) => ({ ...prev, [cid]: sub.id }));
+  };
+
+  // 续跑：dispatch 带 sessionId 复用该任务的 Agent；同一 sessionId 已有 running run 时不重复派发
+  const dispatchContinue = async (cid: string, sub: SubTab) => {
+    if (!sub.dir) {
+      toast('该会话缺少所属工程目录，无法继续', true);
+      return;
+    }
+    if (runs.some((r) => r.sessionId === sub.sessionId && r.status === 'running')) {
+      toast('该会话已在运行，无需重复派发');
+      return;
+    }
+    try {
+      const created: any = await api().orchestrator.dispatch({
+        project: sub.dir,
+        tool: sub.agent || 'direct',
+        prompt: '继续上一次未完成的工作',
+        title: sub.title,
+        sessionId: sub.sessionId,
+        conductorId: cid,
+      });
+      toast('已在该会话内继续工作');
+      const newRunId = created && created.id ? String(created.id) : '';
+      if (newRunId) mergeSubTab(cid, { ...sub, runIds: [...(sub.runIds || []), newRunId] });
+      loadStatus();
+    } catch (e: any) {
+      toast('继续会话失败：' + (e?.message || e), true);
+    }
+  };
+
+  // 「恢复会话…」选中会话后：追加到当前工作的二级分组
+  const addSubTabs = (items: ResumeItem[]) => {
+    const cid = activeCid || 'conductor';
+    for (const it of items) {
+      // 该会话对应的任务（run）：sessionId 为空/无匹配时为空数组，不抛错
+      const rel = it.id ? runs.filter((r) => r.sessionId === it.id) : [];
+      mergeSubTab(cid, {
+        id: it.id,
+        sessionId: it.id,
+        title: it.title || it.id,
+        dir: it.dir || rel[0]?.project || selected || '',
+        agent: it.agent,
+        runIds: rel.map((r) => r.id),
+      });
+    }
+  };
+
+  // 点击二级会话 tab = 继续工作
+  const continueSubTab = (cid: string, sub: SubTab) => {
+    mergeSubTab(cid, sub);
+    void dispatchContinue(cid, sub);
+  };
+
+  // 任务看板任务卡的「继续会话」：写入该任务所属工作(conductorId)的二级分组，并复用该任务 sessionId 的 Agent 续跑
+  const continueRun = (r: Run) => {
+    if (!r.sessionId) return;
+    const cid = r.conductorId || 'conductor';
+    const sub: SubTab = {
+      id: r.sessionId,
+      sessionId: r.sessionId,
+      title: r.title || r.sessionId,
+      dir: r.project,
+      agent: r.tool,
+      runIds: runs.filter((x) => x.sessionId === r.sessionId).map((x) => x.id),
+    };
+    mergeSubTab(cid, sub);
+    void dispatchContinue(cid, sub);
+  };
+
   return (
     <div className="orch-workbench">
       <div className="orch">
       <div className="orch-col orch-chat">
-        <div className="orch-agent-tabs" role="tablist" aria-label="主 Agent 标签">
+        <div className="orch-agent-tabs" role="tablist" aria-label="工作标签">
           {conductors.map((c) => {
             const cid = c.id;
             const busy =
@@ -1592,14 +1745,71 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           <button
             type="button"
             className="orch-agent-add"
-            title="新建一个独立的主 Agent 会话"
+            title="新建一个独立的工作会话"
             onClick={createConductor}
           >
-            ＋ 主 Agent
+            ＋ 工作
           </button>
         </div>
+        {/* 二级任务区域：常驻于工作 tab 行正下方；未用「恢复会话…」时不含任何二级会话 tab */}
+        <div className="orch-sub-tabs" role="tablist" aria-label="二级任务">
+          {(subTabs[activeCid || 'conductor'] || []).map((sub) => {
+            const cid = activeCid || 'conductor';
+            const isActive = activeSubId[cid] === sub.id;
+            const subRuns = runs.filter((r) => (sub.runIds || []).includes(r.id));
+            const subRunning = subRuns.some((r) => r.status === 'running');
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={'orch-sub-tab' + (isActive ? ' active' : '')}
+                title={`继续该会话：${sub.title}（Agent 复用原会话）`}
+                onClick={() => continueSubTab(cid, sub)}
+              >
+                <span className={'dot ' + (subRunning ? 'run' : 'stop')} />
+                <span className="orch-sub-tab-name">{sub.title}</span>
+                {subRuns.length > 0 && (
+                  <span className="orch-sub-tab-count" title={`该会话有 ${subRuns.length} 个任务`}>
+                    {subRuns.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <div className="spacer" />
+          <button
+            type="button"
+            className="orch-sub-add"
+            title="恢复历史会话，生成二级会话 tab 继续工作"
+            onClick={() => setResumePickerOpen(true)}
+          >
+            ＋ 恢复会话…
+          </button>
+        </div>
+        {activeSub && (
+          <div className="orch-sub-runs">
+            {activeSubRuns.length === 0 && (
+              <div className="orch-sub-empty muted">该会话暂无任务记录</div>
+            )}
+            {activeSubRuns.map((r) => (
+              <div
+                key={r.id}
+                className="orch-sub-run"
+                title={`${r.title} · ${STATUS_LABEL[r.status] || r.status}${r.tool ? ' · ' + r.tool : ''}${r.project ? ' · ' + r.project : ''}`}
+              >
+                <span className={'dot ' + (r.status === 'running' ? 'run' : r.status === 'error' ? 'err' : 'stop')} />
+                <span className="orch-sub-run-title">{r.title}</span>
+                <span className="orch-sub-run-status muted">{STATUS_LABEL[r.status] || r.status}</span>
+                {r.tool && <span className="pill">{r.tool}</span>}
+                {r.project && <span className="orch-sub-run-proj mono">{r.project}</span>}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="orch-head">
-          <span>🧠 {activeName}（主 Agent · 总调度）</span>
+          <span>🧠 {activeName}（工作 · 总调度）</span>
           <div className="spacer" />
           {curModel && <span className="orch-model" title={curModel}>{curModel}</span>}
           <button className="btn small" onClick={openLlm} title="配置直连模型（provider/baseURL/APIKey/模型）">
@@ -1609,7 +1819,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           <span className={'orch-badge ' + (ready ? 'ok' : 'warn')}>{ready ? '已连接' : starting ? '启动中…' : '未就绪'}</span>
           <span className="muted">运行中 {running.length}</span>
         </div>
-        {statusErr && <div className="orch-err">主 Agent 启动失败：{statusErr}（请确认 opencode 已安装且在 PATH 中）</div>}
+        {statusErr && <div className="orch-err">工作启动失败：{statusErr}（请确认 opencode 已安装且在 PATH 中）</div>}
         <div
           className="orch-msgs"
           ref={msgsRef}
@@ -1655,7 +1865,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           {stream && (
             <div key={stream.runId} className={'orch-msg assistant' + (stream.error ? ' orch-msg-err' : '')}>
               <div className="orch-role">
-                主 Agent
+                工作
                 {stream.active
                   ? ` · 正在生成 · 已用 ${Math.max(0, Math.floor((nowTs - (stream.startedAt || nowTs)) / 1000))}s`
                   : ''}
@@ -1672,6 +1882,15 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                         <span className="orch-progress-time">
                           {Math.max(0, Math.floor((nowTs - (stream.startedAt || nowTs)) / 1000))}s
                         </span>
+                        <button
+                          type="button"
+                          className="btn small danger orch-abort-turn"
+                          disabled={abortTurnBusy}
+                          title="中止当前回合（立即中断这次模型请求，不写入半截回复）"
+                          onClick={() => abortTurn(activeCid)}
+                        >
+                          {abortTurnBusy ? '中止中…' : '中止'}
+                        </button>
                       </div>
                     )}
                     {(stream.steps || []).length > 0 && (
@@ -1712,7 +1931,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
               </div>
             </div>
           )}
-          {starting && <div className="muted" style={{ padding: 12 }}>正在启动 OpenCode 服务与主 Agent…（首次可能需数秒）</div>}
+          {starting && <div className="muted" style={{ padding: 12 }}>正在启动 OpenCode 服务与工作…（首次可能需数秒）</div>}
           </div>
         </div>
         <Composer onSend={sendPayload} toast={toast} />
@@ -1723,13 +1942,13 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           <div className="orch-conductors-head">
             <button
               className="orch-collapse-btn"
-              title={listCollapsed ? '展开主 Agent 列表' : '折叠主 Agent 列表'}
+              title={listCollapsed ? '展开工作列表' : '折叠工作列表'}
               onClick={() => setListCollapsed((v) => !v)}
             >
               {listCollapsed ? '▸' : '▾'}
             </button>
             <h3>
-              历史主 Agent{' '}
+              历史工作{' '}
               <span className="muted">
                 （共 {conductors.length + archived.length} ｜ 归档 {archived.length}）
               </span>
@@ -1739,7 +1958,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
               <button
                 className="btn small"
                 onClick={() => setShowArchive(true)}
-                title="查看已归档的主 Agent（历史已保留，可恢复）"
+                title="查看已归档的工作（历史已保留，可恢复）"
               >
                 归档 {archived.length}
               </button>
@@ -1747,9 +1966,9 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
             <button
               className="btn small primary"
               onClick={createConductor}
-              title="新建一个独立的主 Agent 会话"
+              title="新建一个独立的工作会话"
             >
-              ＋ 新建主 Agent
+              ＋ 新建工作
             </button>
           </div>
           {!listCollapsed && (
@@ -1832,7 +2051,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                     {cRunning > 0 && (
                       <button
                         className="btn small danger orch-del"
-                        title={`中止该主 Agent 下全部运行中的子任务（${cRunning} 个）及其子树`}
+                        title={`中止该工作下全部运行中的下级任务（${cRunning} 个）及其子树`}
                         onClick={(e) => abortConductor(c, e)}
                       >
                         中止全部({cRunning})
@@ -1842,14 +2061,14 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                       <>
                         <button
                           className="btn small orch-del"
-                          title="归档该主 Agent（可恢复）"
+                          title="归档该工作（可恢复）"
                           onClick={(e) => deleteConductor(c, e)}
                         >
                           归档
                         </button>
                         <button
                           className="btn small danger orch-del"
-                          title="彻底删除该主 Agent（物理删除，不可恢复）"
+                          title="彻底删除该工作（物理删除，不可恢复）"
                           onClick={(e) => purgeConductor(c, e)}
                         >
                           彻底删除
@@ -1891,7 +2110,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                     </div>
                     <button
                       className="btn small"
-                      title="恢复该主 Agent"
+                      title="恢复该工作"
                       onClick={(e) => {
                         e.stopPropagation();
                         restoreConductor(c);
@@ -1901,7 +2120,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                     </button>
                     <button
                       className="btn small danger"
-                      title="彻底删除该已归档主 Agent（物理删除，不可恢复）"
+                      title="彻底删除该已归档工作（物理删除，不可恢复）"
                       onClick={(e) => purgeConductor(c, e)}
                     >
                       彻底删除
@@ -1910,7 +2129,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                 );
               })}
               {conductors.length === 0 && archived.length === 0 && (
-                <div className="muted" style={{ padding: 6 }}>暂无主 Agent。</div>
+                <div className="muted" style={{ padding: 6 }}>暂无工作。</div>
               )}
             </div>
           )}
@@ -1919,41 +2138,43 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
         <div className="card">
           <h3>任务源</h3>
           <div className="muted" style={{ marginBottom: 6 }}>
-            粘贴禅道/其它 URL、深链或纯文本任务，交给主 Agent 拆解派发
+            粘贴禅道/其它 URL、深链或纯文本任务，交给工作拆解派发
           </div>
           <input value={taskSrc} placeholder="https://… 或 zentao://… 或直接粘贴任务描述" onChange={(e) => setTaskSrc(e.target.value)} />
           <div style={{ marginTop: 8 }}>
             <button className="btn primary" disabled={!taskSrc.trim()} onClick={ingestToConductor}>
-              读取并交给主 Agent
+              读取并交给工作
             </button>
           </div>
         </div>
 
         <div className="card orch-board">
           <h3>
-            子 Agent 看板 <span className="muted">（{myRuns.length}）</span>
+            任务看板 <span className="muted">（{myRuns.length}）</span>
             {running.length > 0 && (
               <button
                 className="btn small danger"
                 style={{ marginLeft: 8 }}
-                title={`中止当前主 Agent 下全部运行中的子任务（${running.length} 个）及其子树`}
+                title={`中止当前工作下全部运行中的下级任务（${running.length} 个）及其子树`}
                 onClick={() => {
                   const c = conductors.find((x) => x.id === (activeCid || conductors[0]?.id));
                   if (c) abortConductor(c, null);
                 }}
               >
-                中止本次全部子任务({running.length})
+                中止本次全部下级任务({running.length})
               </button>
             )}
           </h3>
           {aggUsage && (
-            <div className="orch-usage orch-usage-summary" title={`汇总 ${aggUsage.count}/${myRuns.length} 个带用量的子 Agent 运行`}>
+            <div className="orch-usage orch-usage-summary" title={`汇总 ${aggUsage.count}/${myRuns.length} 个带用量的任务运行`}>
               <span className="usage-chip">整体缓存命中 <b>{fmtPct(aggUsage.cacheHitRate)}</b></span>
+              <span className="usage-chip">输入缓存（缓存读） <b>{fmtTokens(aggUsage.cacheRead)}</b></span>
+              <span className="usage-chip">输出缓存（缓存写） <b>{fmtTokens(aggUsage.cacheWrite)}</b></span>
               <span className="usage-chip">上下文合计 <b>{fmtTokens(aggUsage.contextTokens)}</b></span>
               <span className="muted">覆盖 {aggUsage.count}/{myRuns.length}</span>
             </div>
           )}
-          {myRuns.length === 0 && <div className="muted">暂无子 Agent。主 Agent 派发后会显示在这里。</div>}
+          {myRuns.length === 0 && <div className="muted">暂无任务。工作派发后会显示在这里。</div>}
           {myRuns.map((r) => (
             <div key={r.id} className={'orch-run status-' + r.status}>
               <div className="orch-run-head">
@@ -1977,15 +2198,24 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
                     {runningKidsOf(r.id, myRuns) > 0 ? ` (+${runningKidsOf(r.id, myRuns)})` : ''}
                   </button>
                 )}
+                {r.sessionId && (
+                  <button
+                    className="btn small primary orch-run-continue"
+                    title={`在该任务所属工作的二级区域生成会话 tab，并复用该会话的 Agent 继续工作（会话 ${r.sessionId}）`}
+                    onClick={() => continueRun(r)}
+                  >
+                    继续会话
+                  </button>
+                )}
                 <button className="btn small" onClick={() => openLog(r.id)}>
                   日志
                 </button>
               </div>
               <div className="orch-run-proj mono">{r.project}</div>
               <div className="orch-run-rel mono" title="任务在网络中的关系">
-                父任务：{r.parentId || '主 Agent'} · 层级：{r.depth || 0} · 回调 →{' '}
+                父任务：{r.parentId || '工作'} · 层级：{r.depth || 0} · 回调 →{' '}
                 {(r.callbackTargets && r.callbackTargets.length ? r.callbackTargets : [r.parentId || 'conductor'])
-                  .map((t) => (t === 'conductor' ? '主 Agent' : t))
+                  .map((t) => (t === 'conductor' ? '工作' : t))
                   .join(' / ')}
               </div>
               <RunUsage usage={r.usage} running={r.status === 'running'} />
@@ -2090,33 +2320,23 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
               </div>
               <div className="orch-run-proj mono">{sessSel.directory}</div>
               <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
-                <button
-                  className="btn small primary"
-                  disabled={!onResume}
-                  title="切到该项目的工作台并继续该会话"
-                  onClick={() =>
-                    onResume && onResume([{ id: sessSel.id, title: sessSel.title, dir: sessSel.directory, agent: 'opencode' }])
-                  }
-                >
-                  继续会话
-                </button>
                 <button className="btn small" title="复制会话ID" onClick={() => copySid(sessSel.id)}>
                   复制ID
                 </button>
                 <button
                   className="btn small"
-                  title="让主 Agent 先识别该会话，再在原会话内继续执行新任务"
+                  title="让工作先识别该会话，再在原会话内继续执行新任务"
                   onClick={() => {
                     api()
                       .orchestrator.send({
                         conductorId: activeCidRef.current || 'conductor',
                         text: `请先调用 get_session_info 工具确认会话 ${sessSel.id}（标题：${sessSel.title}）属于哪个工程及其执行结果，然后在该会话内（dispatch_subagent 的 sessionId 参数）继续执行我后续提出的新任务。会话ID：${sessSel.id}`,
                       })
-                      .then(() => toast('已交给主 Agent 处理该会话'))
+                      .then(() => toast('已交给工作处理该会话'))
                       .catch((e: any) => toast('发送失败：' + (e?.message || e), true));
                   }}
                 >
-                  交给主 Agent
+                  交给工作
                 </button>
               </div>
             </div>
@@ -2211,7 +2431,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
 
       {showArchive && (
         <Modal
-          title={`已归档主 Agent（${archived.length}）`}
+          title={`已归档工作（${archived.length}）`}
           onClose={() => setShowArchive(false)}
           footer={
             <button className="btn small" onClick={() => setShowArchive(false)}>
@@ -2220,7 +2440,7 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
           }
         >
           {archived.length === 0 ? (
-            <div className="muted">暂无归档的主 Agent。</div>
+            <div className="muted">暂无归档的工作。</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {archived.map((c) => (
@@ -2246,6 +2466,16 @@ export default function OrchestratorConsole({ toast, onResume }: Props) {
             </div>
           )}
         </Modal>
+      )}
+
+      {resumePickerOpen && (
+        <SessionPicker
+          dir={selected || null}
+          scanDir={selected || undefined}
+          toast={toast}
+          onClose={() => setResumePickerOpen(false)}
+          onResume={addSubTabs}
+        />
       )}
 
       {showLog && (
