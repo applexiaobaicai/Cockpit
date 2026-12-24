@@ -28,6 +28,8 @@ const CUE_LIMIT = 10;                 // 单次检索最多送多少个 cue
 const BLOCK_CACHE_MAX = 32;           // 激活块文本小缓存上限（防无限堆内存）
 const STORE_CACHE_MAX = 16;           // 每 orchestrator 进程最多缓存的 conductor 存储器数
 const RETRIEVE_MIN_SCORE = 0.05;      // 见下方说明：池内归一化后硬性 0.8 阈值会把唯一相关碎片也滤掉
+// M3b 强调检测关键词表（文档 §3.2 只写「关键词 + 重复事实」未给词表；集中在此，opts.emphasisKeywords 可覆盖）
+const EMPHASIS_KEYWORDS = ['记住', '牢记', '切记', '别忘了', '别忘记', '不要忘了', '一定要', '必须', '务必', '反复强调', '重点'];
 
 // 泛词（对“相关性”没有区分度）：不进入线索，避免把无关任务当成相关碎片注入
 const STOPWORDS = new Set([
@@ -115,6 +117,29 @@ function buildTurnCues(msg) {
     if (v && v.length >= 2 && !uniqCues.includes(v)) uniqCues.push(v);
   }
   return uniqCues.slice(0, CUE_LIMIT);
+}
+
+/**
+ * 强调检测（M3b）：把消息按句切分，含强调关键词的句子作为「被强调事实」（≤3 条、每条截断 200 字符）。
+ * 不在本函数去重：重复事实（同句再出现）交给 markEmphasis 按 text 累加 emphasisCount。
+ * @returns {Array<{text: string}>}
+ */
+function detectEmphasis(msg, keywords) {
+  const text = String(msg || '');
+  if (!text.trim()) return [];
+  const list = Array.isArray(keywords) && keywords.length ? keywords : EMPHASIS_KEYWORDS;
+  const kws = list.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean);
+  if (!kws.length) return [];
+  const out = [];
+  for (const seg of text.split(/[\r\n。！!？?；;]+/)) {
+    const s = seg.replace(/\s+/g, ' ').trim();
+    if (!s) continue;
+    const low = s.toLowerCase();
+    if (!kws.some((k) => low.includes(k))) continue;
+    out.push({ text: s.slice(0, 200) });
+    if (out.length >= 3) break;
+  }
+  return out;
 }
 
 class MemoryIntegration {
@@ -363,6 +388,64 @@ class MemoryIntegration {
   }
 
   /**
+   * 为一段被强调文本找目标碎片：优先已含同文事实的碎片（重复事实），否则取 queryIndex 最相关的一个；
+   * 找不到返回 null（调用方不写盘）。只读：queryIndex/getFragmentById 都不落盘。
+   */
+  _findEmphasisTarget(store, text) {
+    let best = null;
+    for (const tok of tokenize(text, 6)) {
+      const res = store.queryIndex({ text: tok, limit: 5 });
+      const rows = res && Array.isArray(res.fragments) ? res.fragments : [];
+      for (const r of rows) {
+        if (!r || !r.id || !(r.score == null || r.score > 0)) continue;
+        const frag = typeof store.getFragmentById === 'function' ? store.getFragmentById(r.id) : null;
+        if (frag && Array.isArray(frag.facts) && frag.facts.some((f) => f && String(f.text) === text)) {
+          return { fragmentId: r.id, factId: null };
+        }
+        if (!best || Number(r.score) > Number(best.score)) best = { fragmentId: r.id, factId: null, score: Number(r.score) };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * 主 Agent 回合强调检测（M3b）：用户消息含强调关键词 / 重复事实 → store.markEmphasis
+   * （emphasisCount++、level↑ 封顶 maxLevel、写 hits.jsonl type:'emphasis'），返回激活块（无则 ''）。
+   * 只在用户消息路径调用（不进 recall，保证 M3a 只读语义）；无强调词/无相关碎片 → 不写盘。
+   */
+  emphasisActivation(conductor, msg, info) {
+    const o = info || {};
+    if (!this.enabled) return '';
+    try {
+      const items = detectEmphasis(msg, this.opts.emphasisKeywords);
+      if (!items.length) return '';
+      const store = this._store();
+      if (!store) return '';
+      const done = new Map(); // 同一条消息内重复同一事实 → 走 { fragmentId, factId }
+      const marked = [];
+      for (const it of items) {
+        let target = done.get(it.text);
+        if (!target) {
+          target = this._findEmphasisTarget(store, it.text);
+          if (!target) continue;
+        }
+        const em = store.markEmphasis(target, { text: it.text, source: 'user_emphasis', now: o.now });
+        if (!em) continue;
+        done.set(it.text, { fragmentId: em.fragmentId, factId: em.fact.id });
+        marked.push(em);
+      }
+      if (!marked.length) return '';
+      return store.buildActivationBlock(
+        marked.map((em) => ({ fragmentId: em.fragmentId, cue: String((em.fact && em.fact.text) || '').slice(0, 60), reason: o.reason || 'emphasis' })),
+        { budgetChars: this._budgetChars() },
+      ) || '';
+    } catch (e) {
+      this._fail('emphasis', e);
+      return '';
+    }
+  }
+
+  /**
    * 只读检索（recall_memory 工具用）：按 query/text 在本主 Agent 自己的碎片里找，
    * 返回与 T2 一致的“任务记忆激活”块 + 命中碎片 id。
    * - 隔离：只查 this.conductorDir / this.conductorId 的碎片，忽略入参里任何 conductorId/conductorDir；
@@ -439,11 +522,13 @@ module.exports = {
   createManager: (opts) => new MemoryManager(opts),
   buildTaskCues,
   buildTurnCues,
+  detectEmphasis,
   tokenize,
   memoryEnabled,
   ACTIVATION_BUDGET_CHARS,
   MAX_ACTIVATED_FRAGMENTS,
   RELEVANCE_MIN_MATCH,
+  EMPHASIS_KEYWORDS,
   BLOCK_CACHE_MAX,
   STORE_CACHE_MAX,
 };
