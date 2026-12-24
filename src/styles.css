@@ -410,6 +410,10 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
   border-radius: 5px; padding: 1px 7px; letter-spacing: .3px;
 }
 .orch-cb-sub { font-size: 10.5px; color: #e3a857; opacity: .9; }
+.orch-interrupted-tag {
+  margin-top: 6px; font-size: 11px; color: var(--text2);
+  border-left: 2px solid var(--border); padding-left: 6px; opacity: .9;
+}
 .orch-msg.callback .orch-text { white-space: normal; }
 
 .orch-think {

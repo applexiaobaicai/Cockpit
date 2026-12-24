@@ -955,7 +955,10 @@ class Orchestrator extends EventEmitter {
     if (memText) sysParts.push(memText);
     if (skillsText) sysParts.push('## Skills\n\n' + skillsText);
     const system = { role: 'system', content: sysParts.join('\n\n') };
-    const outViews = Array.isArray(recentViews) ? recentViews.slice() : [];
+    // 中止保留的半截回复（interrupted:true）只作界面记录：发模型时整条剔除（内容与标记都不送给模型）
+    const outViews = (Array.isArray(recentViews) ? recentViews.slice() : []).filter(
+      (m, i) => !(m && m.role === 'assistant' && full[folded + i] && full[folded + i].interrupted),
+    );
     if (activationBlock) {
       // 激活块按文档 §5 插在触发本次回复的最新 user 消息之前；只在请求里存在，不写回 messages.json
       let at = outViews.length;
@@ -1632,8 +1635,18 @@ Base: ${base}
       startedAt: Date.now(),
       aborted: false,
     });
+    // 已流出的半截文本（中止时作为「界面记录」落库，标 interrupted，不进入模型上下文）
+    let abortedPartial = "";
+    let abortedRecorded = false;
     // 中止收尾：不当作失败（不发 error 事件），由 aborted + done 让前端把流落成非 active
     const finishAborted = () => {
+      const partial = String(abortedPartial || "");
+      // 半截文本非空才落库（一条 assistant，interrupted:true）；空半截不写空消息，避免噪音
+      if (!abortedRecorded && partial.trim()) {
+        abortedRecorded = true;
+        history.push({ role: "assistant", content: partial, interrupted: true });
+        this.saveConductorHistory(conductor);
+      }
       emit({ kind: "aborted" });
       emit({ kind: "done", code: 0 });
     };
@@ -1699,6 +1712,7 @@ Base: ${base}
         if (turnCtrl.signal.aborted) return finishAborted();
         iter += 1;
         let gotProgress = false;
+        abortedPartial = "";
         emit({ kind: "status", text: iter === 1 ? "正在思考…" : `继续处理…（第 ${iter} 轮模型调用）` });
         const callStream = () =>
           llm.streamChat({
@@ -1708,6 +1722,7 @@ Base: ${base}
             signal: turnCtrl.signal,
             onDelta: (d) => {
               gotProgress = true;
+              abortedPartial += d;
               emit({ kind: "delta", text: d });
             },
             onReasoning: (d) => {
@@ -1763,6 +1778,8 @@ Base: ${base}
             tool_calls: resp.toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: tc.arguments || "{}" } })),
           });
           this.saveConductorHistory(conductor);
+          // 本轮文本已作为 assistant 消息入库：清掉流式累积，避免随后（工具执行中/下一轮检查）中止时 finishAborted 再落一条重复的 interrupted
+          abortedPartial = "";
           for (const tc of resp.toolCalls) {
             emit({ kind: "status", text: "执行工具 " + tc.name + "…" });
             let result;
@@ -2101,6 +2118,7 @@ Base: ${base}
         const text = typeof m.content === "string" ? m.content : "";
         if (text.trim()) {
           const item = { id: "m" + i, role: "assistant", text };
+          if (m.interrupted) item.interrupted = true;
           if (typeof m.reasoning === "string" && m.reasoning.trim()) item.reasoning = m.reasoning;
           out.push(item);
         }
@@ -3674,6 +3692,8 @@ function memoryEntriesFromChunk(chunk) {
   for (let i = 0; i < arr.length; i++) {
     const m = arr[i];
     if (!m || typeof m !== 'object' || m.role === 'system') continue;
+    // 中止保留的半截回复（interrupted:true）只作界面记录：不折进长期记忆，避免经记忆区回流进模型上下文
+    if (m.role === 'assistant' && m.interrupted) continue;
     if (m.role === 'user') {
       const t = compressUserForMemory(messageText(m));
       if (t) out.push({ level: 1, role: 'user', text: t });

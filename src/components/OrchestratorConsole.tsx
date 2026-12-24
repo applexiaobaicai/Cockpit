@@ -47,6 +47,8 @@ interface Msg {
   text: string;
   reasoning?: string;
   attachments?: Attachment[];
+  /** 中止时保留的半截回复：仅界面记录（不进模型上下文） */
+  interrupted?: boolean;
 }
 interface CurUserMsg {
   text: string;
@@ -478,6 +480,9 @@ const MessageRow = memo(
               <RichMarkdown text={msg.text} />
             </>
           )}
+          {msg.role === 'assistant' && msg.interrupted && (
+            <div className="orch-interrupted-tag">已中止 · 未进入模型上下文（仅界面记录）</div>
+          )}
           {msg.role === 'user' && msg.attachments && msg.attachments.length > 0 && (
             <AttachmentView items={msg.attachments} />
           )}
@@ -527,6 +532,8 @@ interface StreamState {
   steps: string[];
   startedAt: number;
   images: any[];
+  /** 本回合被人工中止（保留已流式文本，仅界面记录） */
+  aborted?: boolean;
 }
 
 export default function OrchestratorConsole({ toast, selected }: Props) {
@@ -1013,12 +1020,14 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
         } else if (p.kind === 'error') {
           patchStream(cid, e.runId, (s) => ({ ...s, error: String(p.error || '运行出错'), active: false }));
         } else if (p.kind === 'aborted') {
-          // 用户主动中止当前回合：不当成失败（不写 error / 不写半截回复），只把该流落成非 active
+          // 用户主动中止当前回合：不当成失败（不写 error），保留已流式文本并标「已中止」（仅界面记录，不进模型上下文）
           // patchStream 内已校验 s.runId === e.runId，迟到的旧代次 chunk 不会重新点亮 active
-          patchStream(cid, e.runId, (s) => ({ ...s, active: false, status: undefined, error: '' }));
+          patchStream(cid, e.runId, (s) => ({ ...s, active: false, status: undefined, error: '', aborted: true }));
         } else if (p.kind === 'done') {
           patchStream(cid, e.runId, (s) => {
             if (s.error) return { ...s, active: false, status: undefined };
+            // 已中止：保留半截文本这条流（带「已中止」标记），等从 messages.json 读回同文时由去重隐藏
+            if (s.aborted) return { ...s, active: false, status: undefined };
             // 有思考过程时先留在界面上，等逐字流式吐完再清掉；否则立即清
             if (!s.reasoning) return null;
             return { ...s, active: false, status: undefined };
@@ -1868,7 +1877,9 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                 工作
                 {stream.active
                   ? ` · 正在生成 · 已用 ${Math.max(0, Math.floor((nowTs - (stream.startedAt || nowTs)) / 1000))}s`
-                  : ''}
+                  : stream.aborted
+                    ? ' · 已中止'
+                    : ''}
               </div>
               <div className="orch-text">
                 {stream.error ? (
@@ -1886,7 +1897,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                           type="button"
                           className="btn small danger orch-abort-turn"
                           disabled={abortTurnBusy}
-                          title="中止当前回合（立即中断这次模型请求，不写入半截回复）"
+                          title="中止当前回合（立即中断这次模型请求；已流出的文本仅作界面记录，不进模型上下文）"
                           onClick={() => abortTurn(activeCid)}
                         >
                           {abortTurnBusy ? '中止中…' : '中止'}
@@ -1922,6 +1933,9 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                       />
                     )}
                     <RichMarkdown text={stream.text} streaming={stream.active} />
+                    {stream.aborted && !stream.text && (
+                      <div className="muted">（已人工中止，未产生回复）</div>
+                    )}
                   </>
                 )}
                 {(stream.images || []).map((im: any, idx: number) => (
