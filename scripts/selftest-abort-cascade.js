@@ -370,6 +370,63 @@ function safeParse(s) {
     llmMod.streamChat = realStreamChat;
   }
 
+  // ---------- 9. 改动 B：中止回调只「报备 + 持久化」，不唤醒主会话、不派发 ----------
+  console.log('\n=== 9. 中止报备（任务已结束（已中止）+ 进行报告 / 落盘 / 不唤醒不派发）===');
+  {
+    orch.routeCallback = realRouteCallback; // 恢复真实 routeCallback，走 notifyOnly 报备路径
+    orch.stopChecker = () => {};
+    orch.scheduleChecker = () => {};
+    orch.persist = () => {};
+    orch.emitRun = () => {};
+    orch.activeTurns = new Map();
+    const condAbort = { id: CID, name: 'A', messages: [], memory: { schema: 1, folded: 0, faded: 0, entries: [], updatedAt: 0 } };
+    orch.conductors = new Map([[CID, condAbort]]);
+    orch.conductorId = CID;
+    orch.runs = new Map();
+    let dispatchCalls = 0;
+    orch.dispatch = async () => {
+      dispatchCalls += 1;
+      return { id: 'run_SHOULD_NOT_EXIST' };
+    };
+    const S1 = addRun('run_S1', { depth: 0, wakeDepth: 0, result: '已完成：改动 electron/lib/llm.js 并跑了自测' });
+    fs.writeFileSync(path.join(logsTmp, 'run_S1.log'), '[step] 读取 electron/lib/llm.js\n[step] 写入文件 electron/lib/llm.js 完成\n[step] 执行 node scripts/selftest-*.js\n');
+    const sizeBefore9 = orch.runs.size;
+    await orch.abortRun('run_S1', { reason: '用户中止单 run' });
+    await new Promise((r) => setTimeout(r, 80));
+    const notices = (condAbort.messages || []).filter((m) => /【任务已结束（已中止）】/.test(String(m.content || '')));
+    ok('中止后主会话收到「任务已结束（已中止）」报备（1 条）', notices.length === 1, JSON.stringify((condAbort.messages || []).map((m) => m.role + ':' + String(m.content).slice(0, 30))));
+    const nt = notices[0] ? String(notices[0].content) : '';
+    ok('报备列出 run/标题/状态/中止原因', /run=run_S1/.test(nt) && /状态=aborted/.test(nt) && /中止原因=用户中止单 run/.test(nt), nt.slice(0, 160));
+    ok('进行报告含「进展（已完成部分）」+ 实际进展内容', /进展（已完成部分/.test(nt) && /已完成：改动 electron\/lib\/llm.js 并跑了自测/.test(nt));
+    ok('进行报告含「遗留未做部分」', /遗留未做部分/.test(nt));
+    ok('进行报告含「产物与改动摘要」（取自日志关键行）', /产物与改动摘要（日志关键行）/.test(nt) && /写入文件 electron\/lib\/llm\.js/.test(nt));
+    // 持久化：主会话历史文件（重启后 loadConductorHistory 读回）
+    const histFile = path.join(condRoot, CID, 'messages.json');
+    const histRaw = fs.existsSync(histFile) ? fs.readFileSync(histFile, 'utf8') : '';
+    ok('报备已落盘到主会话历史 messages.json', histRaw.includes('【任务已结束（已中止）】') && histRaw.includes('run=run_S1'), histFile);
+    const noticeLog = path.join(logsTmp, 'abort-notices.log');
+    ok('报备同时落盘 logs/abort-notices.log', fs.existsSync(noticeLog) && fs.readFileSync(noticeLog, 'utf8').includes('run=run_S1'), noticeLog);
+    condAbort.messages = [];
+    orch.loadConductorHistory(condAbort);
+    ok('模拟重启（清空内存后重新读盘）报备仍在', (condAbort.messages || []).some((m) => /【任务已结束（已中止）】/.test(String(m.content || '')) && /run=run_S1/.test(String(m.content || ''))));
+    // 不唤醒 / 不派发
+    ok('未产生 wakeDepth 递增（wakeDepth 仍为 0）', (S1.wakeDepth || 0) === 0, 'wakeDepth=' + S1.wakeDepth);
+    ok('未产生新 run（runs.size 不变）', orch.runs.size === sizeBefore9, `before=${sizeBefore9} after=${orch.runs.size}`);
+    ok('未调用 dispatch（无下一轮派发）', dispatchCalls === 0, 'dispatchCalls=' + dispatchCalls);
+    ok('主会话未收到 [收到任务回调] 唤醒提示（无新回合）', !(condAbort.messages || []).some((m) => /\[收到任务回调\]/.test(String(m.content || ''))));
+    // 级联中止：整棵子树每个被中止的 run 各一条报备，同样不唤醒不派发
+    condAbort.messages = [];
+    orch.runs = new Map();
+    const C1 = addRun('run_C1', { depth: 0, wakeDepth: 0 });
+    const C2 = addRun('run_C2', { parentId: 'run_C1', depth: 1, wakeDepth: 0 });
+    const treeBefore = orch.runs.size;
+    await orch.abortRunTree('run_C1', { conductorId: CID, reason: '用户中止整棵树' });
+    await new Promise((r) => setTimeout(r, 80));
+    const treeNotices = (condAbort.messages || []).filter((m) => /【任务已结束（已中止）】/.test(String(m.content || '')));
+    ok('级联中止：根与子孙各一条报备（2 条）', treeNotices.length === 2 && treeNotices.some((m) => /run=run_C1/.test(m.content)) && treeNotices.some((m) => /run=run_C2/.test(m.content)), JSON.stringify(treeNotices.map((m) => String(m.content).slice(0, 24))));
+    ok('级联中止：不产生新 run / 不 dispatch / 不唤醒', orch.runs.size === treeBefore && dispatchCalls === 0 && (C1.wakeDepth || 0) === 0 && (C2.wakeDepth || 0) === 0, `size=${orch.runs.size} dispatch=${dispatchCalls}`);
+  }
+
   console.log(`\n全部通过：${pass} 项断言`);
 })()
   .then(() => {

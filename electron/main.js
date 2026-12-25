@@ -511,6 +511,10 @@ function wire() {
   h('orchestrator:image', (src) => orchestrator.readImage(src));
   h('conductor:messages', (conductorId, limit) => orchestrator.conductorMessages(conductorId, limit));
   h('conductor:send', (payload) => orchestrator.sendToConductor(payload));
+  // 聊天框草稿（按 conductorId 隔离持久化）：<conductorDir>/draft.json + draft-attachments/
+  h('conductor:draftSave', (conductorId, draft) => orchestrator.saveConductorDraft(conductorId, draft));
+  h('conductor:draftLoad', (conductorId) => orchestrator.loadConductorDraft(conductorId));
+  h('conductor:draftClear', (conductorId) => orchestrator.clearConductorDraft(conductorId));
   h('orchestrator:conductors', () => orchestrator.listConductors());
   h('orchestrator:conductorCreate', (opts) => orchestrator.createConductor(opts || {}));
   h('orchestrator:conductorRename', (id, name) => orchestrator.renameConductor(id, name));

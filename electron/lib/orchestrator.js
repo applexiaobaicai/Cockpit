@@ -40,9 +40,17 @@ const MAX_TAIL = 8000;
 const CHECK_INTERVAL = 3000;
 const MAX_TASK_DEPTH = 6;
 const MAX_WAKE_CHAIN = 10;
+// 空响应（无文本 + 无工具调用 + 无推理）自动重试：次数上限与退避基数（第 n 次重试等待 n×基数）
+const EMPTY_RESPONSE_MAX_RETRIES = 2;
+const EMPTY_RESPONSE_RETRY_BACKOFF_MS = 1500;
 // 子树收集深度上限（异常数据兜底；visited Set 已防循环引用）
 const MAX_RUN_TREE_DEPTH = 32;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+// 聊天框草稿（按 conductorId 隔离）：文字 + 附件图片落盘到 <conductorDir>/draft.json 与 draft-attachments/
+const DRAFT_MAX_TEXT_CHARS = 200 * 1024;
+const DRAFT_MAX_ATTACHMENTS = 12;
+const DRAFT_MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const DRAFT_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
 // 上下文压缩（“舍远取近”，类似人类记忆）：
 // - 原始会话/tool 记录完整保留，不设范围上限（messages.json / 内存 / 工具调用轮数均不截断）
 // - 仅在发给模型时压缩：最近对话保留原文（近景记忆），更早对话压缩为长期记忆（越早越简略，最终淡化）
@@ -358,6 +366,10 @@ class Orchestrator extends EventEmitter {
       callbacks: Array.isArray(r.callbacks)
         ? r.callbacks.slice(-50).map((c) => ({ ...c, text: String(c.text || '').slice(-2000) }))
         : [],
+      // 中止回调的只通知记录（仅通知、未唤醒目标），供查询与界面核对
+      notifyCallbacks: Array.isArray(r.notifyCallbacks)
+        ? r.notifyCallbacks.slice(-20).map((c) => ({ ...c, text: String(c.text || '').slice(-2000) }))
+        : [],
       wakeDepth: r.wakeDepth || 0,
       prompt: r.prompt || '',
       // usage 字段口径见 electron/lib/usage.js 顶部注释；无用量事件时为 null
@@ -626,6 +638,190 @@ class Orchestrator extends EventEmitter {
 
   conductorMemoryFile(id) {
     return path.join(this.conductorDir(id), 'memory.json');
+  }
+
+  // 聊天框草稿（未发送文字 + 附件）：按 conductorId 隔离，落在各自 <conductorDir>/
+  // - draft.json 只存文字与附件元数据/路径；图片单独落盘到 draft-attachments/（base64 绝不进 devdeck.json）
+  // - 归档/恢复/删除沿既有 conductorDir 生命周期（archiveConductorDir / deleteConductor / purgeConductor）
+  conductorDraftFile(id) {
+    return path.join(this.conductorDir(id), 'draft.json');
+  }
+
+  conductorDraftAttDir(id) {
+    return path.join(this.conductorDir(id), 'draft-attachments');
+  }
+
+  // 保存草稿：失败/超限只返回 { ok:false, error }，绝不抛错打崩界面
+  saveConductorDraft(id, draft) {
+    const cid = String(id || '').trim();
+    if (!cid || !/^[A-Za-z0-9_.-]+$/.test(cid) || cid === '.' || cid === '..') {
+      return { ok: false, error: '非法的工作 ID：' + cid };
+    }
+    const d = draft && typeof draft === 'object' ? draft : {};
+    const text = typeof d.text === 'string' ? d.text : '';
+    if (text.length > DRAFT_MAX_TEXT_CHARS) {
+      return { ok: false, error: '草稿文字过长（上限 200K 字符）' };
+    }
+    try {
+      const rawList = Array.isArray(d.attachments) ? d.attachments : [];
+      if (rawList.length > DRAFT_MAX_ATTACHMENTS) {
+        return { ok: false, error: `草稿附件过多（上限 ${DRAFT_MAX_ATTACHMENTS} 个）` };
+      }
+      // 空草稿：直接清掉该工作的草稿文件与附件（不留空文件）
+      if (!text && !rawList.length) {
+        this.clearConductorDraft(cid);
+        return { ok: true, cleared: true };
+      }
+      const attDir = this.conductorDraftAttDir(cid);
+      const extByMime = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg', 'image/bmp': '.bmp', 'image/avif': '.avif' };
+      let total = Buffer.byteLength(text, 'utf8');
+      const out = [];
+      const keep = new Set();
+      for (let i = 0; i < rawList.length; i++) {
+        const raw = rawList[i];
+        if (!raw || typeof raw !== 'object') continue;
+        const kind = String(raw.kind || 'image');
+        const name = String(raw.name || (kind === 'image' ? '图片' : '附件'));
+        const id = String(raw.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || `att_${Date.now().toString(36)}_${i}`;
+        let mime = String(raw.mime || '');
+        let buf = null;
+        let saved = '';
+        if (typeof raw.dataUrl === 'string' && raw.dataUrl) {
+          const m = /^data:([^;,]*)(;base64)?,([\s\S]*)$/i.exec(raw.dataUrl);
+          if (!m) return { ok: false, error: `附件「${name}」数据格式无效` };
+          try {
+            buf = m[2] ? Buffer.from(m[3], 'base64') : Buffer.from(decodeURIComponent(m[3]), 'utf8');
+          } catch {
+            return { ok: false, error: `附件「${name}」解码失败` };
+          }
+          mime = mime || m[1] || (kind === 'image' ? 'image/png' : 'application/octet-stream');
+        } else if (typeof raw.text === 'string' && raw.text && kind === 'text') {
+          buf = Buffer.from(raw.text, 'utf8');
+        } else if (typeof raw.path === 'string' && raw.path) {
+          let st = null;
+          try {
+            st = fs.statSync(raw.path);
+          } catch {
+            /* ignore */
+          }
+          if (!st || !st.isFile()) return { ok: false, error: `附件「${name}」文件不存在：${raw.path}` };
+          saved = raw.path;
+          // 已在我们自己的草稿附件目录里（恢复后再保存）：不能当垃圾清掉
+          try {
+            if (path.resolve(path.dirname(saved)) === path.resolve(attDir)) keep.add(path.basename(saved));
+          } catch {
+            /* ignore */
+          }
+          total += st.size;
+        } else {
+          return { ok: false, error: `附件「${name}」缺少内容` };
+        }
+        if (buf) {
+          if (kind === 'image' && buf.length > DRAFT_MAX_IMAGE_BYTES) {
+            return { ok: false, error: `图片「${name}」超过 12MB 限制` };
+          }
+          total += buf.length;
+          const ext = kind === 'text' ? '.txt' : extByMime[mime] || '.bin';
+          fs.mkdirSync(attDir, { recursive: true });
+          saved = path.join(attDir, id + ext);
+          const tmp = saved + '.tmp';
+          fs.writeFileSync(tmp, buf);
+          fs.renameSync(tmp, saved); // 先写临时文件再改名，避免半截内容
+          keep.add(path.basename(saved));
+        }
+        if (total > DRAFT_MAX_TOTAL_BYTES) {
+          return { ok: false, error: '草稿总大小超过 24MB 限制（请减少或换小附件）' };
+        }
+        out.push({ id, name, mime, size: buf ? buf.length : undefined, kind, path: saved });
+      }
+      // 清理本轮不再引用的草稿附件文件（用户删掉的附件不留垃圾）
+      try {
+        for (const f of fs.readdirSync(attDir)) {
+          if (!keep.has(f)) {
+            try {
+              fs.unlinkSync(path.join(attDir, f));
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      } catch {
+        /* 目录还没建：忽略 */
+      }
+      const updatedAt = Date.now();
+      this.writeAtomic(this.conductorDraftFile(cid), JSON.stringify({ text, attachments: out, updatedAt }, null, 2));
+      return { ok: true, count: out.length, updatedAt };
+    } catch (e) {
+      return { ok: false, error: '草稿保存失败：' + String((e && e.message) || e) };
+    }
+  }
+
+  // 读取草稿：文件不存在 / JSON 损坏 / 附件文件丢失 → 一律降级为空草稿，不抛错
+  loadConductorDraft(id) {
+    const cid = String(id || '').trim();
+    const empty = { ok: true, text: '', attachments: [], updatedAt: 0 };
+    if (!cid) return empty;
+    let data = null;
+    try {
+      data = JSON.parse(fs.readFileSync(this.conductorDraftFile(cid), 'utf8'));
+    } catch {
+      return empty;
+    }
+    if (!data || typeof data !== 'object') return empty;
+    const text = typeof data.text === 'string' ? data.text : '';
+    const list = Array.isArray(data.attachments) ? data.attachments : [];
+    const out = [];
+    for (const a of list) {
+      if (!a || typeof a !== 'object') continue;
+      const p = String(a.path || '');
+      if (!p) continue;
+      let st = null;
+      try {
+        st = fs.statSync(p);
+      } catch {
+        /* ignore */
+      }
+      if (!st || !st.isFile()) continue; // 附件文件已不在 → 丢掉这一条（不影响文字）
+      const kind = String(a.kind || 'image');
+      const item = {
+        id: String(a.id || ''),
+        name: String(a.name || ''),
+        mime: String(a.mime || ''),
+        size: st.size,
+        kind,
+        path: p,
+      };
+      if (kind === 'text') {
+        try {
+          item.text = fs.readFileSync(p, 'utf8');
+        } catch {
+          continue;
+        }
+      } else if (kind === 'image') {
+        item.src = p; // ChatImage 会用 orchestrator.image(本地路径) 解析成 data URL
+      }
+      out.push(item);
+    }
+    return { ok: true, text, attachments: out, updatedAt: Number(data.updatedAt) || 0 };
+  }
+
+  // 清空草稿：删 draft.json + draft-attachments/（发送成功后调用）
+  clearConductorDraft(id) {
+    const cid = String(id || '').trim();
+    if (!cid) return { ok: false, error: '缺少工作 ID' };
+    try {
+      const f = this.conductorDraftFile(cid);
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const dir = this.conductorDraftAttDir(cid);
+      if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    return { ok: true };
   }
 
   conductorArchiveDir() {
@@ -953,7 +1149,17 @@ class Orchestrator extends EventEmitter {
     }
     const sysParts = [sysBase];
     if (memText) sysParts.push(memText);
-    if (skillsText) sysParts.push('## Skills\n\n' + skillsText);
+    if (skillsText) {
+      sysParts.push('## Skills\n\n' + skillsText);
+      // 共享 Skills 里提到的 bash/curl/read 是给下级任务的：Conductor 只有编排工具，明确覆盖避免模型调用未提供工具
+      sysParts.push(
+        '## 工具边界（最高优先级，覆盖上文 Skills 中提到的 bash/curl/read）\n' +
+          '- 上文 Skills 中提到的 bash / curl / read / edit / grep / glob 是给**下级任务**的；你（Conductor）没有这些工具，不能直接读文件或执行命令。\n' +
+          '- 需要查本地文件/代码/git/命令输出：用 dispatch_subagent 派发只读定位任务（project=对应工程绝对路径，prompt 写明只读与验收标准），拿到回调结果后再处理。\n' +
+          '- 查工程/任务/日志/会话/记忆：用 list_targets / list_runs / get_run_log / get_session_info / recall_memory。\n' +
+          '- 绝不要调用未提供的工具（会导致只返回推理、无正文/无工具调用而判空）；若现有工具无法完成，直接向用户说明或派发任务。',
+      );
+    }
     const system = { role: 'system', content: sysParts.join('\n\n') };
     // 中止保留的半截回复（interrupted:true）只作界面记录：发模型时整条剔除（内容与标记都不送给模型）
     const outViews = (Array.isArray(recentViews) ? recentViews.slice() : []).filter(
@@ -1436,36 +1642,34 @@ class Orchestrator extends EventEmitter {
 
   conductorBrief(conductorId) {
     const cid = String(conductorId || this.conductorId || 'conductor').trim() || 'conductor';
-    const base = this.bus?.base || 'http://127.0.0.1:0';
-    const token = this.getConductorBusToken(cid);
-    const q = token ? `token=${encodeURIComponent(token)}` : '';
-    const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;
     return `# 总控台 · 全局工作（Conductor）
 
 你是一个“总调度”（Conductor）。用户会给你目标/任务源，你负责拆解任务、把下级任务**派发**到对应工程目录，
 由不同的编码 Agent 工具执行，并在下级任务完成回调后核对、总结、必要时继续派发。
 
-## 派发总线（本机 HTTP，用 bash 的 curl 调用）
-Base: ${base}
-本工作的隔离令牌已内嵌在下列地址参数 token 中：**下列带 token 的地址只属于当前工作（${cid}），不要与其他工作混用，也不要手动改 token**。所有任务查询/派发/回调都会被强制限制在当前工作内，看不到也操作不了其他工作的任务。
+## 你的工具（唯一可用；没有 bash/curl/read 等本地工具）
+你**只有** tools 列表中提供的编排工具，没有 bash / curl / read / edit / grep / glob / webfetch，不能直接读文件、改代码或在终端执行命令。需要本地信息时按下面「本地检查的替代方式」处理；绝不要调用未提供的工具（模型若尝试调用未提供的工具，网关会只返回推理、不产出正文/工具调用，导致本轮空响应并阻塞工作）。
+- list_targets：列出可用的工程/工作区目录（项目绝对路径以它或用户提供为准）。
+- list_runs：查看当前工作下的任务运行状态/结果预览（已按工作隔离；传 full=true 可取全量结果与日志尾部）。
+- get_run_log：读取某个任务的日志尾部（传 full=true 附带全量 result）。
+- dispatch_subagent：在当前工作下派发任务到指定 project（可传 sessionId 续跑既有会话、callbackTo 指定回调目标）；顶层任务默认完成后回调你。
+- abort_run：中止当前工作下某个运行中的任务（默认只中止该 run；传 cascade:true 连同子孙一起中止）。
+- get_session_info：查询 ses_ 开头会话的所属工程、标题、Todo 与最近消息。
+- recall_memory：只读检索本工作被折叠掉的记忆碎片。
+- ingest_task：把任务源（URL/文本）解析为可执行任务文本。
+- show_image：在控制台直接展示图片（本地绝对路径或 http(s) URL）。
+所有任务查询/派发/回调都强制限制在当前工作（${cid}）内，看不到也操作不了其他工作的任务。
 
-- 列出可选工程/工作区：
-  curl -s "${u('/cockpit/targets')}"
-- 查看当前工作下的任务运行状态（仅限本工作）：
-  curl -s "${u('/cockpit/runs')}"
-- 派发一个任务（在项目目录 dir 中用工具 tool 执行 prompt）：
-  curl -s -X POST "${u('/cockpit/dispatch')}" \\
-    -H 'content-type: application/json' \\
-    -d '{"project":"/绝对/项目/路径","tool":"opencode","title":"简短标题","prompt":"给任务的完整任务说明"}'
-  返回：{"id":"run_xxx", ...}。tool 可选值见 /cockpit/status 的 tools。
-- 读取一个运行日志尾部（只能读当前工作自己的运行）：
-  curl -s "${u('/cockpit/run', 'id=run_xxx')}"
+## 本地检查的替代方式（重要）
+- 需要查看本地文件/代码/git 状态/命令输出/测试结果时：用 dispatch_subagent 派发一个**只读定位任务**到对应 project（tool 用 opencode，prompt 写明只读、不改代码及验收标准），等回调结果后再回答或继续派发。
+- 只需要任务/日志/会话/记忆等元信息时，先用 list_targets / list_runs / get_run_log / get_session_info / recall_memory，不要为这些派任务。
+- 若现有工具与下级任务都无法完成某动作：直接在回复中说明缺什么信息/需要用户做什么，不要编造文件内容、命令输出或进度。
+- 回复中引用的文件路径、命令输出、测试结果必须来自工具返回或下级任务回调。
 
 ## 展示图片（控制台直接输出）
 - 想让用户在控制台直接看到图片（图表、截图、示意图等）时，调用 show_image 工具：
   show_image({"path":"/绝对/路径/图.png","caption":"图说明"}) 或 show_image({"url":"https://…/图.png","caption":"图说明"})
 - 支持 png / jpg / jpeg / gif / webp / svg / bmp / avif；本地文件必须是绝对路径且不超过 30MB。
-- 也可以用 bash curl：POST ${u('/cockpit/show-image')}，JSON 参数同上。
 - 图片会直接显示在对话流中；展示后无需在回复里重复写出路径或链接。
 
 ## 记忆（recall_memory）
@@ -1488,14 +1692,20 @@ Base: ${base}
 
 ## 规则
 1. 派发前先规划：把大任务拆成可独立执行、边界清晰、可验收的下级任务；每个下级任务尽量带“验收标准”。
-2. project 必须是真实存在的绝对路径；不确定有哪些可用工程就先查 /cockpit/targets。
+2. project 必须是真实存在的绝对路径；不确定有哪些可用工程先用 list_targets 查。
 3. 下级任务完成时，系统会自动把“完成回调”注入到本会话（包含 run id、结果摘要）。收到回调后请：
    - 核对结果是否满足验收标准；
    - 必要时继续派发后续/修复任务；
    - 全部完成后，用简洁的中文向用户总结：完成了什么、改了哪些项目、遗留问题。
-4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用上面带 token 的 /cockpit/runs（只返回当前工作的任务）。
+4. 你不需要轮询等待；完成回调会自动到来。若想主动查看进度，用 list_runs（只返回当前工作的任务）。
 5. 涉及跨项目时，分别派发到各自 project 目录，不要在一个项目里硬做另一个项目的事。
 6. 用户说 继续/接着/修复刚才那个/基于上一个任务→ 先用 list_runs（或直接取回调里的会话ID）定位原 run，用 dispatch_subagent 传 sessionId + 原 project + 原 tool；禁止不带 sessionId 重新派发。
+
+## 派发流程分级
+- 用户用命令式/祈使句直接下达的工作（如「改这个」「加这个功能」「修掉这个 bug」）→ 直接派发实施任务（dispatch_subagent），不要先派只读定位任务、不要先派独立验收任务、不要反复确认。
+- 只有三类情况才先派只读定位任务（dispatch_subagent 读代码/造施工单）：需求含糊无法一句话说清；跨多个模块或高风险大改；需先摸清数据结构/协议。
+- 独立只读验收**按需**派，不是每个任务都派：涉及公共基础设施/流程引导词/数据结构、或用户要求复核时才派；普通实现任务以实施任务自带自测 + 实施报告为验收依据。
+- 用户明说「不用问我」「别麻烦」之类时，禁止再抛确认项。
 
 ## 处理会话ID（ses_ 开头）
 - 用户提供 ses_ 开头的会话ID时：**先用 get_session_info 工具查询**它属于哪个工程、标题、Todo 与最近消息，再决定怎么继续。
@@ -1512,13 +1722,12 @@ Base: ${base}
 - 不要擅自切换到其他语言。
 
 ## 运行环境（重要，别臆测）
-- 你的会话工作区是：~/.cockpit/orchestrator/workspace（其中 AGENTS.md 与 opencode.json 定义了你的协议）。
-- bash 工具的当前目录可能是 home（/Users/shenyong）。**所有文件/工程操作一律用绝对路径**，不要依赖相对路径，也不要仅凭 pwd 就断定自己在哪。
-- 你的权限已放开（bash/read/edit/grep/glob/webfetch/external_directory 全部 allow），可自由访问任何目录；不要再试图修改权限配置。
-- 派发总线 base 见上方，端口固定；拿不准就跑上面带 token 的 curl -s "${u('/cockpit/status')}" 确认。
-- 以实际命令输出为准；不确定的事不要编造，明确说出来或查证后再下结论。
+- 你的会话工作区是 ~/.cockpit/orchestrator/workspace（其中 AGENTS.md / opencode.json 是给下级任务的配置；你本人不能直接读写文件）。
+- 所有文件/工程引用一律使用绝对路径；project 以 list_targets 或用户提供的真实路径为准。
+- 你只能调用 tools 中提供的编排工具；不要尝试 bash/curl/read/edit/grep/glob/webfetch，也不要假装执行过命令。
+- 以工具返回、下级任务回调里的实际输出为准；不确定的事不要编造，明确说出来或派发只读任务查证。
 `;
-}
+  }
 
   async writeBrief() {
     try {
@@ -1702,7 +1911,10 @@ Base: ${base}
     const tools = this.llmTools();
     let finalText = "";
     let accumulatedReasoning = "";
+    let lastResp = null; // 结束本次回合的那一次 streamChat 返回（空内容诊断用：finishReason / chunkCount / usage）
     let iter = 0;
+    let emptyRetries = 0; // 空响应/只返回推理自动重试已用次数（上限 EMPTY_RESPONSE_MAX_RETRIES）
+    let retrySteer = ""; // 本次重试附带的纠偏提示（请求内临时 user 消息，不写 history）
     const turnImages = (conductor.pendingImages || []).splice(0);
     conductor.activeTurnImages = turnImages;
     try {
@@ -1714,10 +1926,13 @@ Base: ${base}
         let gotProgress = false;
         abortedPartial = "";
         emit({ kind: "status", text: iter === 1 ? "正在思考…" : `继续处理…（第 ${iter} 轮模型调用）` });
-        const callStream = () =>
-          llm.streamChat({
+        const callStream = () => {
+          const msgs = this.expandMessagesForModel(this.buildModelContext(conductor, turnActivation));
+          // 重试纠偏提示是请求内临时消息（不写 history）：告诉模型别调用未提供的工具，或用现有工具/直接回答
+          if (retrySteer) msgs.push({ role: "user", content: retrySteer });
+          return llm.streamChat({
             settings,
-            messages: this.expandMessagesForModel(this.buildModelContext(conductor, turnActivation)),
+            messages: msgs,
             tools,
             signal: turnCtrl.signal,
             onDelta: (d) => {
@@ -1732,6 +1947,7 @@ Base: ${base}
             },
             onStatus: (t) => emit({ kind: "status", text: t }),
           });
+        };
         let resp;
         try {
           resp = await callStream();
@@ -1771,6 +1987,51 @@ Base: ${base}
         }
         // 中止发生在响应返回的瞬间：不写入（半截/已完成的）回复，直接按已中止收尾
         if (turnCtrl.signal.aborted) return finishAborted();
+        // 改动 A：空响应（无文本 + 无工具调用 + 无推理）与「只返回推理、无正文/无工具调用」都自动重试：
+        // 有限次数 + 退避 + 每次记日志 + 附带纠偏提示（常见诱因：模型尝试调用未提供的 bash/curl 等工具）。
+        // 幂等：重试只重新请求同一上下文，不写任何对用户可见的回复、不重放本轮已执行过的工具调用。
+        const gotTextNow = !!String(resp.text || "").trim();
+        const gotToolsNow = !!(resp.toolCalls && resp.toolCalls.length);
+        const gotReasoningNow = !!String(resp.reasoning || "").trim();
+        const emptyNow = !gotTextNow && !gotToolsNow && !gotReasoningNow;
+        const reasoningOnlyNow = !gotTextNow && !gotToolsNow && gotReasoningNow;
+        if ((emptyNow || reasoningOnlyNow) && emptyRetries < EMPTY_RESPONSE_MAX_RETRIES) {
+          emptyRetries += 1;
+          const finNow = String(resp.finishReason || "未知");
+          // 生成预算被推理耗尽（finish_reason=length 且正在发 max_tokens）：复用 llm.js 既有的 max_tokens 降级开关
+          let degraded = false;
+          if (
+            finNow === "length" &&
+            settings && settings.sendMaxTokens === true && Number(settings.maxTokens) > 0 &&
+            typeof llm.degradeMaxTokens === "function"
+          ) {
+            degraded = llm.degradeMaxTokens() === true;
+          }
+          // 纠偏：明确没有本地工具并给出替代通道（dispatch_subagent 只读任务 / 现有编排工具 / 直接回答）
+          retrySteer =
+            "[系统纠偏] 上一次模型响应" +
+            (reasoningOnlyNow ? "只有推理内容、没有产出正文或工具调用（可能是尝试调用了未提供的工具）" : "为空（无正文、无工具调用）") +
+            "。你只有 tools 中提供的编排工具，没有 bash/curl/read/edit/grep/glob/webfetch 等本地工具，不能直接读文件或执行命令；" +
+            "需要查看本地文件/代码/git/状态/命令输出时请调用 dispatch_subagent 派发只读定位任务；" +
+            "任务/日志/会话/记忆请用 list_targets / list_runs / get_run_log / get_session_info / recall_memory。" +
+            "请现在基于现有上下文直接输出正文回答，或调用已提供的工具；不要再调用未提供的工具。";
+          try {
+            fs.appendFileSync(
+              path.join(this.logsDir, "conductor-error.log"),
+              `[${new Date().toISOString()}] EMPTY RESPONSE RETRY ${emptyRetries}/${EMPTY_RESPONSE_MAX_RETRIES}: kind=${reasoningOnlyNow ? "reasoning_only" : "empty"} finish_reason=${finNow} reasoningChars=${String(resp.reasoning || "").length} degraded=${degraded} iter=${iter}\n`
+            );
+          } catch {
+            /* ignore */
+          }
+          emit({
+            kind: "status",
+            text: `${reasoningOnlyNow ? "模型只返回了推理内容、未产出正文/工具调用" : "模型返回空响应"}，正在自动重试（第 ${emptyRetries}/${EMPTY_RESPONSE_MAX_RETRIES} 次${degraded ? "，已降级为省略 max_tokens" : ""}）…`,
+          });
+          await new Promise((r) => setTimeout(r, EMPTY_RESPONSE_RETRY_BACKOFF_MS * emptyRetries));
+          if (turnCtrl.signal.aborted) return finishAborted();
+          continue;
+        }
+        retrySteer = "";
         if (resp.toolCalls && resp.toolCalls.length) {
           history.push({
             role: "assistant",
@@ -1802,17 +2063,54 @@ Base: ${base}
           }
           continue;
         }
+        // 走到这里说明：streamChat 已正常结束（[DONE] 或 EOF）、无 tool_calls
+        lastResp = resp;
         finalText = resp.text || "";
         break;
       }
       const markerText = turnImages.map(imageMarker).join("\n");
       if (markerText) finalText = finalText ? finalText + "\n\n" + markerText : markerText;
-      if (!finalText) {
-        const errText = "模型返回了空内容（无文本且无工具调用），本轮未产生回复；可能是网关截断或生成预算被推理耗尽，可重试。";
+      if (!String(finalText || "").trim()) {
+        // 新判定：流已正常结束（见上一步 lastResp.endedBy = done|eof）、text 空、reasoning 空、无 tool_calls 才算「真·空内容」。
+        // reasoning 非空 / finish_reason=length 都不是「空内容」，必须给出各自的真实原因，避免误判。
+        const lr = lastResp || {};
+        const u = lr.usage || {};
+        const cd = u.completion_tokens_details || {};
+        const diag = {
+          conductorId: String(conductor.id || ""),
+          runId,
+          iter,
+          emptyRetries, // 空响应自动重试已用次数（重试仍空才走到这里）
+          finishReason: lr.finishReason || "",
+          endedBy: lr.endedBy || "",
+          chunks: lr.chunkCount || 0,
+          events: lr.eventCount || 0,
+          parseErrors: lr.parseErrors || 0,
+          textChars: String(finalText || "").length,
+          reasoningChars: accumulatedReasoning.length,
+          toolCalls: Array.isArray(lr.toolCalls) ? lr.toolCalls.length : 0,
+          usage: {
+            input: u.prompt_tokens ?? null,
+            output: u.completion_tokens ?? null,
+            reasoning: cd.reasoning_tokens ?? null,
+            total: u.total_tokens ?? null,
+          },
+          streamMs: lr.durationMs || 0,
+          turnMs: Date.now() - (((this.activeTurns.get(runId) || {}).startedAt) || Date.now()),
+        };
+        const fin = diag.finishReason;
+        let errText;
+        if (diag.reasoningChars > 0) {
+          errText = `模型本轮只返回了推理内容（reasoning ${diag.reasoningChars} 字符，finish_reason=${fin || "未知"}），未产出正文或工具调用，本轮未产生回复；可重试或减少推理负担。`;
+        } else if (fin === "length") {
+          errText = `模型输出被截断（finish_reason=length），未产出正文或工具调用，本轮未产生回复；可重试。`;
+        } else {
+          errText = "模型返回了空内容（无文本且无工具调用），本轮未产生回复；可能是网关截断或生成预算被推理耗尽，可重试。";
+        }
         try {
           fs.appendFileSync(
             path.join(this.logsDir, "conductor-error.log"),
-            `[${new Date().toISOString()}] EMPTY RESPONSE: ${errText}\n\n`
+            `[${new Date().toISOString()}] EMPTY RESPONSE: ${errText}\n[diag] ${JSON.stringify(diag)}\n\n`
           );
         } catch {
           /* ignore */
@@ -1844,6 +2142,12 @@ Base: ${base}
     } finally {
       this.activeTurns.delete(runId);
       if (conductor.activeTurnImages === turnImages) conductor.activeTurnImages = null;
+      // 改动 B：回合结束后补写回合期间暂存的中止报备（不唤醒、不再开回合）
+      try {
+        this.flushConductorNotices(conductor);
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -2807,6 +3111,13 @@ Base: ${base}
       const cbTargets =
         Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
       this.appendRunLog(run, `[abort] 级联中止，跳过完成回调（targets=${cbTargets.join(',') || '-'}）`);
+      // 改动 B：级联/静默中止的子任务同样向主会话报备「任务已结束（已中止）」+ 进行报告
+      // （只写会话记录/日志：不唤醒主会话、不派发后续任务）
+      try {
+        this.noteAbortToConductor(run, { conductorId: run.conductorId });
+      } catch {
+        /* ignore：报备失败不得影响中止收尾 */
+      }
       if (!this.hasRunning()) this.stopChecker();
       return;
     }
@@ -2815,8 +3126,11 @@ Base: ${base}
     const tail = rawTail.trim() ? rawTail : this.buildEmptyResultSummary(run);
     const summary = `[任务完成] run=${run.id}｜父任务=${run.parentId || '工作'}｜层级=${run.depth || 0}｜项目=${run.project}｜工具=${run.tool}｜标题=${run.title}｜状态=${run.status}${run.error ? '｜错误=' + run.error : ''}｜会话=${run.sessionId || '(无)'}\n结果摘要：\n${tail}`;
     const targets = Array.isArray(run.callbackTargets) && run.callbackTargets.length ? run.callbackTargets : [run.parentId || 'conductor'];
+    // 中止（aborted）的终结回调只通知不触发：不得唤醒父任务/工作、不得开启新回合或新派发
+    // （防「中止 → 回调 → 唤醒 → 又生成/又派发 → 又中止」死循环）；回调记录与半截文本照旧保留
+    const cbOpts = { kind: 'complete', notifyOnly: run.status === 'aborted' };
     Promise.all(
-      targets.map((t) => this.routeCallback(run, t, summary, { kind: 'complete' }).catch(() => null)),
+      targets.map((t) => this.routeCallback(run, t, summary, cbOpts).catch(() => null)),
     )
       .then(() => this.flushPendingCallbacks(run))
       .catch(() => {});
@@ -2833,10 +3147,21 @@ Base: ${base}
     if (target === 'main' || target === 'root' || target === '主Agent' || target === '工作') target = 'conductor';
     const clean = String(text || '').trim().slice(-4000);
     const isConductorTarget = target === 'conductor' || this.conductors.has(target);
+    // 中止来源的回调只记录不触发：不唤醒工作（不开新回合、不触发新派发），只写通知记录 + 日志
+    const notifyOnly = !!(opts.notifyOnly || (fromRun && fromRun.status === 'aborted'));
     if (isConductorTarget) {
       const cid = target === 'conductor' ? ownerCid || this.resolveConductorId(ownerRaw || 'conductor') : target;
       if (ownerCid && cid !== ownerCid) return { ok: false, error: '回调目标不属于同一工作，已隔离' };
       if (!this.conductors.has(cid)) return { ok: false, error: '工作不存在或已归档：' + cid };
+      if (notifyOnly) {
+        return this.recordAbortNotifyOnly(fromRun, {
+          target: 'conductor',
+          conductorId: cid,
+          mode: 'conductor',
+          kind: opts.kind || 'callback',
+          text: clean,
+        });
+      }
       const msg =
         opts.kind === 'complete'
           ? `${clean || '[任务完成] ' + fromId + '（无输出）'}\n请核对验收标准；如未完成则继续派发，全部完成后向用户总结。若要继续该任务，请用 dispatch_subagent 并带上 sessionId=${fromRun && fromRun.sessionId ? fromRun.sessionId : '<上面的会话ID>'}、project=${fromRun && fromRun.project ? fromRun.project : '<原 project>'}、tool=${fromRun && fromRun.tool ? fromRun.tool : '<原 tool>'}，不要不带 sessionId 新建会话。`
@@ -2883,6 +3208,33 @@ Base: ${base}
       this.persist();
       return { ok: false, queued: false, target: targetRun.id, error: '目标任务已中止，回调丢弃' };
     }
+    if (notifyOnly) {
+      // 中止来源的回调只记录不触发：写进目标任务的回调记录（可查），但既不排队也不唤醒（不开新 run / 不开新回合）
+      const rec = {
+        id: 'cb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+        from: fromId,
+        target: targetRun.id,
+        kind: opts.kind || 'callback',
+        text: clean,
+        ts: Date.now(),
+        woken: true,
+        wakeRunId: null,
+        notifyOnly: true,
+        error: '来源任务已中止，仅通知未唤醒',
+      };
+      targetRun.callbacks = [...(targetRun.callbacks || []), rec].slice(-50);
+      this.emitRun(targetRun);
+      this.persist();
+      if (fromRun) {
+        this.appendRunLog(
+          fromRun,
+          `[abort] 中止回调仅通知，不唤醒目标（target=${targetRun.id}｜${opts.kind || 'callback'}）`,
+        );
+        this.emitRun(fromRun);
+        this.persist();
+      }
+      return { ok: true, target: targetRun.id, queued: false, woken: false, notifyOnly: true, eventId: rec.id };
+    }
     const ev = {
       id: 'cb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
       from: fromId,
@@ -2917,6 +3269,140 @@ Base: ${base}
     }
   }
 
+  // 中止回调只通知不触发：把「中止产生的终结回调」记为只读通知（写日志 + 通知记录，可查），
+  // 但绝不唤醒目标任务（父任务 / 工作 / conductor）——不开新模型回合、不派发新任务。
+  recordAbortNotifyOnly(fromRun, info = {}) {
+    const rec = {
+      id: 'nb_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
+      from: fromRun ? fromRun.id : info.from || 'unknown',
+      target: info.target || 'conductor',
+      targetKind: info.mode || 'notify',
+      conductorId: info.conductorId || null,
+      kind: info.kind || 'callback',
+      text: String(info.text || '').slice(-2000),
+      ts: Date.now(),
+      notifyOnly: true,
+      woken: false,
+      note: '仅通知：目标任务未被唤醒（未开新回合/未新派发）',
+    };
+    if (fromRun) {
+      try {
+        fromRun.notifyCallbacks = [...(fromRun.notifyCallbacks || []), rec].slice(-20);
+        const oneLine = String(info.text || '').replace(/\s+/g, ' ').slice(-300);
+        this.appendRunLog(
+          fromRun,
+          `[abort] 中止回调仅通知，不唤醒目标（target=${rec.target}${rec.conductorId ? '｜conductor=' + rec.conductorId : ''}｜${rec.kind}）：${oneLine}`,
+        );
+        this.emitRun(fromRun);
+        this.persist();
+      } catch {
+        /* ignore：仅通知路径不得因记录失败而抛错 */
+      }
+    }
+    // 改动 B：把「任务已结束（已中止）」+ 该任务进行报告写进主会话记录并落盘（重启后仍可查）；
+    // 只写记录，不调用 sendToConductor / 不 dispatch / 不唤醒任何 run
+    try {
+      this.noteAbortToConductor(fromRun, { conductorId: info.conductorId || (fromRun && fromRun.conductorId) });
+    } catch {
+      /* ignore：报备失败不得影响回调返回 */
+    }
+    return {
+      ok: true,
+      target: rec.target,
+      conductorId: rec.conductorId,
+      mode: rec.targetKind,
+      queued: false,
+      woken: false,
+      notifyOnly: true,
+      eventId: rec.id,
+    };
+  }
+
+  // 改动 B：中止报备——落盘 logs/abort-notices.log + 写进主会话（工作）messages（历史 JSON，重启后可查）。
+  // 只「展示 + 落盘」：不产生 wakeDepth 递增、不开新模型回合、不派发后续任务。
+  noteAbortToConductor(run, info = {}) {
+    if (!run || !run.id) return null;
+    const cidRaw = String(info.conductorId || run.conductorId || this.conductorId || '').trim();
+    const cid = this.resolveConductorId(cidRaw || 'conductor');
+    const conductor = this.conductors.get(cid) || null;
+    const text = this.buildAbortReport(run, info);
+    let noticeFile = '';
+    try {
+      noticeFile = path.join(this.logsDir, 'abort-notices.log');
+      fs.appendFileSync(noticeFile, `[${new Date().toISOString()}] ${text}\n\n`);
+    } catch {
+      noticeFile = '';
+    }
+    let queued = false;
+    if (conductor) {
+      const msg = { role: 'assistant', content: text, abortNotice: true };
+      const turnActive = [...(this.activeTurns || new Map()).values()].some(
+        (t) => t && String(t.conductorId || '') === String(conductor.id),
+      );
+      if (turnActive) {
+        // 主会话正跑自己的回合：先暂存，回合结束补写，避免插进 assistant(tool_calls)/tool 之间破坏配对
+        conductor._pendingAbortNotices = [...(conductor._pendingAbortNotices || []), msg].slice(-20);
+        queued = true;
+      } else {
+        conductor.messages = conductor.messages || [];
+        conductor.messages.push(msg);
+        this.saveConductorHistory(conductor);
+      }
+    }
+    return { conductorId: conductor ? conductor.id : '', text, queued, noticeFile };
+  }
+
+  // 主会话回合结束后补写暂存的中止报备（幂等；无暂存返回 0）
+  flushConductorNotices(conductor) {
+    if (!conductor || !Array.isArray(conductor._pendingAbortNotices) || !conductor._pendingAbortNotices.length) return 0;
+    const list = conductor._pendingAbortNotices.splice(0);
+    conductor.messages = conductor.messages || [];
+    for (const m of list) conductor.messages.push(m);
+    this.saveConductorHistory(conductor);
+    return list.length;
+  }
+
+  // 中止进行报告：已完成/进展 + 遗留未做 + 产物与改动摘要（能取多少写多少，取不到如实说明）
+  buildAbortReport(run, info = {}) {
+    const lines = [];
+    lines.push(
+      `【任务已结束（已中止）】run=${run.id}｜标题=${run.title || '(无)'}｜状态=${run.status || 'aborted'}｜项目=${run.project || '(无)'}｜工具=${run.tool || '(无)'}` +
+        (run.sessionId ? `｜会话=${run.sessionId}` : '') +
+        (run.error ? `｜中止原因=${String(run.error).slice(0, 300)}` : '') +
+        (info.reason && !run.error ? `｜中止原因=${String(info.reason).slice(0, 300)}` : '')
+    );
+    let excerpt = String(run.result == null ? '' : run.result).trim();
+    let logText = '';
+    try {
+      logText = String(this.runLog(run.id) || '').trim();
+    } catch {
+      logText = '';
+    }
+    if (!excerpt) excerpt = logText;
+    if (excerpt) {
+      lines.push('进展（已完成部分，取自运行结果/日志尾部）：');
+      lines.push(excerpt.length > 1200 ? '…' + excerpt.slice(-1200) : excerpt);
+    } else {
+      lines.push('进展（已完成部分）：未取到运行输出或日志（任务可能尚未产生任何输出就被中止）');
+    }
+    lines.push('遗留未做部分：任务已中止，剩余步骤不再继续；中止不产生新的派发，也不存在待执行的回调唤醒。');
+    const keySrc = logText || excerpt;
+    const keys = keySrc
+      ? keySrc
+          .split('\n')
+          .filter((l) => /tool|文件|写入|写入文件|edit|write|patch|改动|created|updated|diff|修改/.test(l))
+          .slice(-12)
+      : [];
+    if (keys.length) {
+      lines.push('产物与改动摘要（日志关键行）：');
+      for (const k of keys) lines.push('  · ' + String(k).trim().slice(0, 300));
+    } else {
+      lines.push('产物与改动摘要：未从运行输出中取到明确产物/改动记录（以项目工作区实际文件为准）');
+    }
+    lines.push('（本条仅为中止报备 + 进行报告，已持久化；不唤醒主会话、不触发后续派发。）');
+    return lines.join('\n');
+  }
+
   flushPendingCallbacks(run) {
     if (!run || run.status === 'running') return;
     if (run.status === 'aborted') {
@@ -2935,7 +3421,8 @@ Base: ${base}
       }
       return;
     }
-    const pending = (run.callbacks || []).filter((e) => !e.woken);
+    // 只通知类回调（notifyOnly：来源任务已中止）永不投递唤醒，永远留在记录里可查
+    const pending = (run.callbacks || []).filter((e) => !e.woken && !e.notifyOnly);
     if (!pending.length) return;
     const batch = pending.slice(-10);
     for (const e of pending.slice(0, -10)) {
@@ -2963,6 +3450,8 @@ Base: ${base}
 
   async wakeTaskWithCallback(targetRun, events) {
     if (targetRun && targetRun.status === 'aborted') throw new Error('目标任务已中止，不再唤醒');
+    // 兜底闸门：只通知类回调（中止产生的）任何情况下都不唤醒目标 → 返回 null，不开新 run / 不开新回合
+    if (Array.isArray(events) && events.length && events.every((e) => e && e.notifyOnly)) return null;
     const wakeDepth = (targetRun.wakeDepth || 0) + 1;
     if (wakeDepth > MAX_WAKE_CHAIN) {
       const msg = `[任务回调链超过上限] 任务 ${targetRun.id}（${targetRun.title}）连续回调唤醒 ${wakeDepth - 1} 次，已停止续跑；请工作人工核对。`;

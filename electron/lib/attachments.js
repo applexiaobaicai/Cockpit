@@ -272,7 +272,16 @@ async function prepareAttachments(rawList, uploadsDir) {
         if (!buf || !buf.length) throw new Error('图片内容为空');
         if (buf.length > MAX_ATTACH_IMAGE_BYTES) throw new Error('图片超过 12MB 限制');
         if (!mime.startsWith('image/')) mime = IMAGE_EXT_MIME[ext] || 'image/png';
-        let savedPath = srcPath;
+        // 图片统一落到 uploads 目录：srcPath 在 uploads 之外（如草稿附件/临时文件）时也复制一份，
+        // 否则发送后清草稿会删掉文件、消息里的图（cockpit-image://file/<path>）就失效
+        let savedPath = '';
+        if (srcPath) {
+          try {
+            if (path.resolve(path.dirname(srcPath)) === path.resolve(uploadsDir)) savedPath = srcPath;
+          } catch {
+            /* ignore */
+          }
+        }
         if (!savedPath) {
           fs.mkdirSync(uploadsDir, { recursive: true });
           savedPath = path.join(uploadsDir, `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}_${name}`);
