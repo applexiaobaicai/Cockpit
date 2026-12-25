@@ -57,6 +57,8 @@ const DRAFT_MAX_TOTAL_BYTES = 24 * 1024 * 1024;
 // - 仅在发给模型时压缩：最近对话保留原文（近景记忆），更早对话压缩为长期记忆（越早越简略，最终淡化）
 const RECENT_CONTEXT_CHARS = 32000;
 const MEMORY_CONTEXT_CHARS = 8000;
+// M4c：回合结束/定期衰减与 consolidation 的最小间隔（1 小时 ≈ 最短半衰期 L1=6h 的 1/6；窗口内重复回合结束不重复衰减）
+const MEMORY_DECAY_WINDOW_MS = 60 * 60 * 1000;
 // 单条消息进入“模型上下文视图”的上限（仅压缩发给模型的内容，会话原始记录与工具执行不做任何范围限制）
 const TOOL_VIEW_CHARS = 3200;      // 工具结果：保留开头 2000 + 结尾 800，其余省略并标注
 const ASSISTANT_VIEW_CHARS = 9000; // 超长助手回复的模型视图上限
@@ -1008,6 +1010,8 @@ class Orchestrator extends EventEmitter {
         faded: Number.isFinite(Number(raw && raw.faded)) ? Math.max(0, Number(raw.faded)) : 0,
         entries,
         updatedAt: Number(raw && raw.updatedAt) || 0,
+        // M4c：上次回合结束衰减/融合的时间戳（缺省 0 → 首次回合结束即执行一次）
+        decayedAt: Number(raw && raw.decayedAt) || 0,
       };
     } catch {
       c.memory = emptyConductorMemory();
@@ -1057,6 +1061,51 @@ class Orchestrator extends EventEmitter {
       return hit;
     } catch {
       return [];
+    }
+  }
+
+  /**
+   * M4c：回合结束/定期衰减与 consolidation（设计稿 M4 最后一条）：
+   *  - 碎片池半衰期衰减 + 归一化（memory-store.decayAndNormalize）：跨过 MEMORY_DECAY_WINDOW_MS 才执行，
+   *    mem.decayedAt 记录上次执行时间 → 同一时间窗内反复回合结束不重复衰减（幂等）；
+   *  - 长期记忆条目与碎片 refs 融合（memory-store.consolidate）：只处理带 refs 的条目，legacy 条目不动；
+   *  - 融合后复用既有 applyMemoryBudget 按归一化权重淘汰/降级，再复用 saveConductorMemory 落盘。
+   * 任何异常吞掉返回 false，不影响主流程。返回是否真正执行了衰减/融合。
+   */
+  runTurnEndMemory(c) {
+    try {
+      if (!c || !c.id) return false;
+      const mem = c.memory;
+      if (!mem || !Array.isArray(mem.entries)) return false;
+      const now = Date.now();
+      if (now - (Number(mem.decayedAt) || 0) < MEMORY_DECAY_WINDOW_MS) return false;
+      const it = this.memoryFor(c.id);
+      const store = it && typeof it._store === 'function' ? it._store() : null;
+      if (!store) return false;
+      const hasFrags = !!(store.fragments && store.fragments.size);
+      const idx = [];
+      for (let i = 0; i < mem.entries.length; i += 1) {
+        const e = mem.entries[i];
+        if (e && Array.isArray(e.refs) && e.refs.length) idx.push(i);
+      }
+      if (!hasFrags && !idx.length) return false;
+      if (hasFrags) store.decayAndNormalize(now);
+      if (idx.length) {
+        const prev = idx.map((i) => mem.entries[i]);
+        const res = store.consolidate(prev, { now }).entries;
+        res.forEach((e, j) => {
+          // 保留条目原有 updatedAt：否则每次融合都把 age 归零，长期未命中条目就再也衰减不下去
+          if (prev[j] && prev[j].updatedAt != null) e.updatedAt = prev[j].updatedAt;
+          else delete e.updatedAt;
+          mem.entries[idx[j]] = e;
+        });
+      }
+      mem.decayedAt = now;
+      this.applyMemoryBudget(c);
+      this.saveConductorMemory(c);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -2208,6 +2257,12 @@ class Orchestrator extends EventEmitter {
       // 改动 B：回合结束后补写回合期间暂存的中止报备（不唤醒、不再开回合）
       try {
         this.flushConductorNotices(conductor);
+      } catch {
+        /* ignore */
+      }
+      // M4c：回合结束衰减 + 长期记忆 consolidation（结果复用 saveConductorMemory 落盘）
+      try {
+        this.runTurnEndMemory(conductor);
       } catch {
         /* ignore */
       }
@@ -3988,6 +4043,12 @@ class Orchestrator extends EventEmitter {
       r.error = r.error || '应用关闭，运行被中止';
       r.endedAt = Date.now();
       this.onRunFinished(r);
+    }
+    // M4c：退出前对各工作执行一次回合结束收尾（衰减 + consolidation；仍受衰减时间窗约束，幂等）
+    try {
+      for (const c of this.conductors.values()) this.runTurnEndMemory(c);
+    } catch {
+      /* ignore */
     }
     try {
       if (this.bus?.server) this.bus.server.close();

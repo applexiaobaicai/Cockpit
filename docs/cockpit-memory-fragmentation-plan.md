@@ -384,10 +384,10 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 ### M4 权重淘汰与长期记忆融合（P2）
 - [x] `applyMemoryBudget` 改用归一化权重淘汰/降级。
 - [x] 长期记忆条目 `refs` 关联碎片；激活时同步提升关联记忆权重。
-- [ ] 回合结束/定期衰减与 consolidation。
+- [x] 回合结束/定期衰减与 consolidation（`orchestrator.js` `runTurnEndMemory:1075`，回合结束 `directTurn` finally `:2265` / 退出前 `shutdown:4049`）。
 - [x] memory.json v2 读写回归测试。
 
-已实现：`electron/lib/orchestrator.js`（`applyMemoryBudget:1078` 归一化权重排序、`loadConductorMemory:979` v2 字段白名单 `id/refs/hits/emphasisCount/lastHitAt/rawWeight/updatedAt`（legacy v1 不凭空补字段、`refs` 缺省按 `[]` 处理）、`onFragmentsActivated:1035` 激活提权）、`electron/lib/memory-integration.js`（`onActivated:315-321` 激活后回调）、`electron/lib/memory-store.js`（`activate:746`、`consolidate:958` 复用）；测试：`scripts/selftest-memory-m4.js`（M4a 归一化权重淘汰）、`scripts/selftest-memory-m4b.js`（refs 关联 + 激活提权 + memory.json v2 读写回归）。未做：`- [ ] 回合结束/定期衰减与 consolidation`（`decayAndNormalize:880` / `evictByBudget:909` 仍无 orchestrator 调用点）。
+已实现：`electron/lib/orchestrator.js`（`applyMemoryBudget:1127` 归一化权重排序、`loadConductorMemory:981` v2 字段白名单 `id/refs/hits/emphasisCount/lastHitAt/rawWeight/updatedAt`（legacy v1 不凭空补字段、`refs` 缺省按 `[]` 处理）、`onFragmentsActivated:1039` 激活提权、`runTurnEndMemory:1075` 回合结束/退出前衰减与 consolidation（回合结束 `directTurn` finally `:2265` + 退出前 `shutdown:4049`；`decayAndNormalize:880` + `consolidate:958`，`MEMORY_DECAY_WINDOW_MS:61` + `decayedAt:1014` 时间窗幂等，复用 `applyMemoryBudget`/`saveConductorMemory` 落盘））、`electron/lib/memory-integration.js`（`onActivated:315-321` 激活后回调）、`electron/lib/memory-store.js`（`activate:746`、`consolidate:958` 复用；`evictByBudget:909` 仍为纯函数能力，长期记忆预算由 `applyMemoryBudget` 执行）；测试：`scripts/selftest-memory-m4.js`（M4a 归一化权重淘汰）、`scripts/selftest-memory-m4b.js`（refs 关联 + 激活提权 + memory.json v2 读写回归）、`scripts/selftest-memory-m4c.js`（回合结束衰减 + 幂等 + consolidation + evictByBudget）。
 
 ### M5 缓存、观测与 UI（P3）
 - [ ] FragmentStore L2 LRU + hit 计数写回合并 + flush 策略。
