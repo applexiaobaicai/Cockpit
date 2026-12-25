@@ -110,6 +110,7 @@ contextBridge.exposeInMainWorld('devdeck', {
     targets: () => ipcRenderer.invoke('orchestrator:targets'),
     ingest: (input) => ipcRenderer.invoke('orchestrator:ingest', input),
     image: (src) => ipcRenderer.invoke('orchestrator:image', src),
+    memoryDebug: (conductorId) => ipcRenderer.invoke('orchestrator:memoryDebug', conductorId),
     messages: (conductorId, limit) => ipcRenderer.invoke('conductor:messages', conductorId, limit),
     send: (payload) => ipcRenderer.invoke('conductor:send', payload),
     draftSave: (conductorId, draft) => ipcRenderer.invoke('conductor:draftSave', conductorId, draft),

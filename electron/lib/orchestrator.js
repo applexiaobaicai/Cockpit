@@ -632,6 +632,27 @@ class Orchestrator extends EventEmitter {
     }
   }
 
+  // 记忆调试（M5b）：只读观测本工作自己的碎片列表/等级/归一化权重/命中次数/最近激活。
+  // 隔离：只按 conductorId 取本工作的 store，不接受外部传入状态；任何异常降级为 { ok:false }，不抛。
+  // 保守只读：memory/fragments 目录不存在（该工作从未写过记忆）时不创建任何文件，直接返回空结果。
+  memoryDebug(conductorId) {
+    let cid = '';
+    try {
+      const wanted = typeof conductorId === 'string' ? conductorId.trim() : '';
+      if (wanted && !this.conductors.has(wanted)) return { ok: false, error: `未找到工作：${wanted}` };
+      cid = this.resolveConductorId(wanted);
+      if (!fs.existsSync(path.join(this.conductorDir(cid), 'memory', 'fragments'))) {
+        return { ok: true, conductorId: cid, empty: true, stats: null, index: null, fragments: [] };
+      }
+      const it = this.memoryFor(cid);
+      const store = it && typeof it._store === 'function' ? it._store() : null;
+      if (!store) return { ok: false, conductorId: cid, error: '记忆未启用或不可用' };
+      return Object.assign({ ok: true, conductorId: cid }, store.debugDump());
+    } catch (e) {
+      return { ok: false, conductorId: cid, error: String((e && e.message) || e) };
+    }
+  }
+
   conductorHistoryFile(id) {
     return path.join(this.conductorDir(id), 'messages.json');
   }

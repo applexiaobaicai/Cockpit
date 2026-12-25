@@ -653,6 +653,10 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   const [showArchive, setShowArchive] = useState(false);
   const [activeCid, setActiveCid] = useState('');
   const [listCollapsed, setListCollapsed] = useState(false);
+  // 记忆调试面板（M5b）：默认折叠，点开按钮才请求 IPC 并渲染
+  const [memDebugOpen, setMemDebugOpen] = useState(false);
+  const [memDebugBusy, setMemDebugBusy] = useState(false);
+  const [memDebug, setMemDebug] = useState<any | null>(null);
   const [editingCid, setEditingCid] = useState<string | null>(null);
   const [editingWhere, setEditingWhere] = useState<'tab' | 'list' | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -1041,6 +1045,28 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       /* ignore */
     }
   }, []);
+
+  // 记忆调试（M5b）：只在面板展开时按当前工作请求一次；旧版 preload 无该方法时降级提示，不报错
+  const loadMemDebug = useCallback(async (cid: string) => {
+    if (typeof api()?.orchestrator?.memoryDebug !== 'function') {
+      setMemDebug({ ok: false, error: '当前版本不支持记忆调试' });
+      return;
+    }
+    setMemDebugBusy(true);
+    try {
+      const r = await api().orchestrator.memoryDebug(cid || activeCidRef.current || 'conductor');
+      setMemDebug(r && typeof r === 'object' ? r : { ok: false, error: '返回为空' });
+    } catch (e: any) {
+      setMemDebug({ ok: false, error: String((e && e.message) || e) });
+    } finally {
+      setMemDebugBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!memDebugOpen) return;
+    loadMemDebug(activeCidRef.current || activeCid || 'conductor');
+  }, [memDebugOpen, activeCid, loadMemDebug]);
 
   useEffect(() => {
     let alive = true;
@@ -2304,6 +2330,50 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
               })}
               {conductors.length === 0 && archived.length === 0 && (
                 <div className="muted" style={{ padding: 6 }}>暂无工作。</div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div className="orch-conductors-head">
+            <button
+              className="orch-collapse-btn"
+              title={memDebugOpen ? '收起记忆调试' : '展开记忆调试'}
+              onClick={() => setMemDebugOpen((v) => !v)}
+            >
+              {memDebugOpen ? '▾' : '▸'}
+            </button>
+            <h3>
+              记忆调试 <span className="muted">（只读观测本工作）</span>
+            </h3>
+            {memDebugOpen && (
+              <button
+                className="btn small"
+                title="重新读取记忆调试信息"
+                onClick={() => loadMemDebug(activeCidRef.current || 'conductor')}
+              >
+                刷新
+              </button>
+            )}
+          </div>
+          {memDebugOpen && (
+            <div className="muted" style={{ padding: 6 }}>
+              {memDebugBusy && '读取中…'}
+              {!memDebugBusy && memDebug && memDebug.ok === false && `读取失败：${memDebug.error || '未知错误'}`}
+              {!memDebugBusy && memDebug && memDebug.ok && (
+                <>
+                  <div style={{ marginBottom: 6 }}>
+                    碎片 {memDebug.fragments?.length || 0}
+                    {' · '}命中合计 {memDebug.stats?.totalHits ?? 0}
+                  </div>
+                  {(memDebug.fragments || []).map((f: any) => (
+                    <div key={f.id} className="orch-conductor-meta">
+                      {f.title || f.id} · L{f.level} · 权重 {Number(f.normalizedWeight || 0).toFixed(2)} · 命中{' '}
+                      {f.hitCount ?? 0} · 最近激活 {f.lastActiveAt ? new Date(f.lastActiveAt).toLocaleString() : '—'}
+                    </div>
+                  ))}
+                </>
               )}
             </div>
           )}

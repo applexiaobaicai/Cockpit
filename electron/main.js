@@ -509,6 +509,8 @@ function wire() {
   h('orchestrator:targets', () => orchestrator.targets());
   h('orchestrator:ingest', (input) => orchestrator.ingestTask(input));
   h('orchestrator:image', (src) => orchestrator.readImage(src));
+  // 记忆调试（M5b）：只读观测本工作的碎片/等级/归一化权重/命中/最近激活；失败降级 { ok:false } 不抛
+  h('orchestrator:memoryDebug', (conductorId) => orchestrator.memoryDebug(conductorId));
   h('conductor:messages', (conductorId, limit) => orchestrator.conductorMessages(conductorId, limit));
   h('conductor:send', (payload) => orchestrator.sendToConductor(payload));
   // 聊天框草稿（按 conductorId 隔离持久化）：<conductorDir>/draft.json + draft-attachments/

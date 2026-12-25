@@ -1016,6 +1016,8 @@ class MemoryStore {
       id: f.id, taskId: f.taskId, parentTaskId: f.parentTaskId, rootTaskId: f.rootTaskId, project: f.project, title: f.title,
       level: f.stats.level, status: f.stats.status, hitCount: f.stats.hitCount, emphasisCount: num(f.stats.emphasisCount, 0),
       rawWeight: f.stats.rawWeight, normalizedWeight: f.stats.normalizedWeight, lastHitAt: f.stats.lastHitAt,
+      // 派生字段（不落盘、不迁移）：「最近激活」= max(lastHitAt, updatedAt)；updatedAt 覆盖 emphasis/合并等不写 lastHitAt 的激活路径
+      lastActiveAt: Math.max(num(f.stats.lastHitAt, 0), num(f.stats.updatedAt, 0)),
       keywords: f.keywords, facts: (f.facts || []).map((x) => ({ id: x.id, kind: x.kind, level: x.level, text: x.text })), links: f.links,
     }));
     return { stats: this.stats(), index: this.index, fragments: frags };
