@@ -25,7 +25,8 @@ interface Run {
   conductorId?: string;
   depth?: number;
   callbackTargets?: string[];
-  callbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; woken?: boolean; wakeRunId?: string | null }[];
+  callbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; woken?: boolean; wakeRunId?: string | null; notifyOnly?: boolean; error?: string }[];
+  notifyCallbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; note?: string }[];
   prompt?: string;
   usage?: UsageInfo | null;
 }
@@ -232,17 +233,108 @@ function AttachmentView({ items, onRemove }: { items: Attachment[]; onRemove?: (
 
 
 type ComposerProps = {
+  /** 草稿按 conductorId（= 工作/Agent）隔离持久化 */
+  conductorId: string;
   onSend: (payload: { text: string; attachments: Attachment[] }) => Promise<boolean>;
   toast: (msg: string, err?: boolean) => void;
 };
 
-const Composer = memo(function Composer({ onSend, toast }: ComposerProps) {
+const DRAFT_SAVE_DEBOUNCE_MS = 800;
+const DRAFT_EMPTY_SIG = '\u0000';
+const Composer = memo(function Composer({ conductorId, onSend, toast }: ComposerProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attaching, setAttaching] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [sending, setSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // 草稿持久化：flush 统一从 draftRef 取「当前 conductorId + 当前内容」，避免保存到错误的 key
+  const draftRef = useRef<{ conductorId: string; text: string; attachments: Attachment[] }>({ conductorId, text: '', attachments: [] });
+  draftRef.current = { conductorId, text: input, attachments };
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const draftLoadedRef = useRef(false);
+  const draftDirtyRef = useRef(false);
+  const draftSigRef = useRef('');
+  const draftTimerRef = useRef<number | null>(null);
+  const draftErrRef = useRef('');
+
+  const saveDraftNow = useCallback(() => {
+    if (draftTimerRef.current != null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (!draftLoadedRef.current || !draftDirtyRef.current) return;
+    const d = draftRef.current;
+    if (!d.conductorId) return;
+    draftDirtyRef.current = false;
+    try {
+      const p = api()?.orchestrator?.draftSave?.(d.conductorId, { text: d.text, attachments: d.attachments });
+      Promise.resolve(p)
+        .then((r: any) => {
+          if (r && r.ok === false && r.error) {
+            draftDirtyRef.current = true; // 失败保留脏标记，下次 blur/切换再试
+            if (draftErrRef.current !== r.error) {
+              draftErrRef.current = r.error;
+              toastRef.current('草稿保存失败：' + r.error, true);
+            }
+          } else {
+            draftErrRef.current = '';
+          }
+        })
+        .catch(() => {
+          draftDirtyRef.current = true;
+        });
+    } catch {
+      draftDirtyRef.current = true;
+    }
+  }, []);
+
+  // 切到该工作（含首次挂载）：读回草稿回填（损坏/缺失 → 服务端降级为空草稿）
+  useEffect(() => {
+    let alive = true;
+    draftLoadedRef.current = false;
+    draftDirtyRef.current = false;
+    draftSigRef.current = '';
+    draftErrRef.current = '';
+    try {
+      Promise.resolve(api()?.orchestrator?.draftLoad?.(conductorId))
+        .then((d: any) => {
+          if (!alive) return;
+          const text = typeof d?.text === 'string' ? d.text : '';
+          const atts = Array.isArray(d?.attachments) ? (d.attachments as Attachment[]) : [];
+          if (text) setInput(text);
+          if (atts.length) setAttachments(atts);
+          draftLoadedRef.current = true;
+        })
+        .catch(() => {
+          if (alive) draftLoadedRef.current = true;
+        });
+    } catch {
+      draftLoadedRef.current = true;
+    }
+    return () => {
+      alive = false;
+    };
+  }, [conductorId]);
+
+  // 输入/附件变化 → 防抖 800ms 保存
+  useEffect(() => {
+    if (!draftLoadedRef.current) return;
+    const sig = conductorId + DRAFT_EMPTY_SIG + input + DRAFT_EMPTY_SIG + attachments.map((a) => a.id || a.name || '').join(',');
+    if (sig === draftSigRef.current) return;
+    draftSigRef.current = sig;
+    draftDirtyRef.current = true;
+    if (draftTimerRef.current != null) window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => saveDraftNow(), DRAFT_SAVE_DEBOUNCE_MS);
+  }, [conductorId, input, attachments, saveDraftNow]);
+
+  // 切换 Agent / 卸载（key 重建）时 flush 保存
+  useEffect(() => {
+    return () => {
+      saveDraftNow();
+    };
+  }, [saveDraftNow]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = Array.from(files || []).filter(Boolean);
@@ -315,6 +407,18 @@ const Composer = memo(function Composer({ onSend, toast }: ComposerProps) {
       if (ok) {
         setInput('');
         setAttachments([]);
+        // 发送成功：清空输入框与附件，并删除该 conductor 的草稿文件与附件文件
+        if (draftTimerRef.current != null) {
+          window.clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        draftDirtyRef.current = false;
+        draftSigRef.current = conductorId + DRAFT_EMPTY_SIG + DRAFT_EMPTY_SIG;
+        try {
+          Promise.resolve(api()?.orchestrator?.draftClear?.(conductorId)).catch(() => {});
+        } catch {
+          /* ignore */
+        }
       }
     } finally {
       setSending(false);
@@ -343,6 +447,7 @@ const Composer = memo(function Composer({ onSend, toast }: ComposerProps) {
           placeholder="给本工作下指令，支持粘贴/拖拽图片和文件（也可点 📎 选择）…"
           onChange={(e) => setInput(e.target.value)}
           onPaste={handlePaste}
+          onBlur={() => saveDraftNow()}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
               e.preventDefault();
@@ -561,6 +666,46 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   // 主 Agent 当前回合「中止」按钮的请求进行中态（disabled 防重复点击；后端亦幂等）
   const [abortTurnBusy, setAbortTurnBusy] = useState(false);
   const [nowTs, setNowTs] = useState(Date.now());
+  // 主 Agent 头部轻量指标：tokens 实时吞吐量（只走 token-throughput 插件通道，本组件不解析日志）
+  const [tps, setTps] = useState<{ nowTokensPerSec?: number; windowSec?: number; idle?: boolean; activeRuns?: any[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let offUpdate: any = null;
+    const fetchTps = async () => {
+      try {
+        const plugins = api()?.plugins;
+        if (!plugins || typeof plugins.call !== 'function') {
+          if (alive) setTps(null);
+          return;
+        }
+        const r = await plugins.call('token-throughput', 'getThroughput', {
+          conductorId: activeCid || 'conductor',
+          window: 15,
+        });
+        if (alive) setTps(r && typeof r === 'object' ? r : null);
+      } catch {
+        // 插件被禁用 / 未加载 / 接口异常：静默降级为 —，不弹 toast、不影响其它渲染
+        if (alive) setTps(null);
+      }
+    };
+    fetchTps();
+    const timer = window.setInterval(fetchTps, 2000);
+    try {
+      const plugins = api()?.plugins;
+      if (plugins && typeof plugins.onUpdate === 'function') offUpdate = plugins.onUpdate(() => { fetchTps(); });
+    } catch {
+      /* ignore */
+    }
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      try {
+        if (typeof offUpdate === 'function') offUpdate();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [activeCid]);
 
   const [showLog, setShowLog] = useState<string | null>(null);
   const [logText, setLogText] = useState('');
@@ -1592,6 +1737,13 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     return !sessProject || s.project === sessProject;
   });
 
+  // 头部 token 吞吐量指标展示值：idle / 无数据 / 非数值 → 显示 —
+  const tpsOk = !!tps && !tps.idle && typeof tps.nowTokensPerSec === 'number' && Number.isFinite(tps.nowTokensPerSec);
+  const tpsText = tpsOk ? `⟳ ${Math.round((tps!.nowTokensPerSec as number) * 10) / 10} tokens/s` : '—';
+  const tpsTitle = tpsOk
+    ? `tokens 实时吞吐量：${tps!.windowSec || 15}s 窗口 · 活跃运行 ${(tps!.activeRuns || []).length} 个（来自 token-throughput 插件）`
+    : 'tokens 实时吞吐量：暂无数据（最近 15s 窗口无 usage 行，或 token-throughput 插件未启用）';
+
   // 二级会话 tab 的任务列表：按该 tab 承载的 runIds 从 runs state 实时解析（无任务时为空数组）
   const activeSubCid = activeCid || 'conductor';
   const activeSub = (subTabs[activeSubCid] || []).find((t) => t.id === activeSubId[activeSubCid]) || null;
@@ -1826,6 +1978,9 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           </button>
           <div className="spacer" />
           <span className={'orch-badge ' + (ready ? 'ok' : 'warn')}>{ready ? '已连接' : starting ? '启动中…' : '未就绪'}</span>
+          <span className={'orch-tps-metric' + (tpsOk ? ' on' : '')} title={tpsTitle}>
+            {tpsText}
+          </span>
           <span className="muted">运行中 {running.length}</span>
         </div>
         {statusErr && <div className="orch-err">工作启动失败：{statusErr}（请确认 opencode 已安装且在 PATH 中）</div>}
@@ -1948,7 +2103,12 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           {starting && <div className="muted" style={{ padding: 12 }}>正在启动 OpenCode 服务与工作…（首次可能需数秒）</div>}
           </div>
         </div>
-        <Composer onSend={sendPayload} toast={toast} />
+        <Composer
+          key={activeCid || 'conductor'}
+          conductorId={activeCid || 'conductor'}
+          onSend={sendPayload}
+          toast={toast}
+        />
       </div>
 
       <div className="orch-col orch-side">
@@ -2240,8 +2400,22 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                   {r.callbacks.map((c) => (
                     <div key={c.id} className="orch-cb-item">
                       <div className="mono">
-                        {c.from} → {c.target || r.id} · {c.kind || 'callback'} · {c.woken ? '已唤醒' : '排队 / 待投递'}
+                        {c.from} → {c.target || r.id} · {c.kind || 'callback'} ·{' '}
+                        {c.notifyOnly ? '仅通知（未唤醒）' : c.woken ? '已唤醒' : '排队 / 待投递'}
                         {c.wakeRunId ? ' → ' + c.wakeRunId : ''}
+                      </div>
+                      <pre>{c.text}</pre>
+                    </div>
+                  ))}
+                </details>
+              )}
+              {r.notifyCallbacks && r.notifyCallbacks.length > 0 && (
+                <details className="orch-run-result orch-run-cbs">
+                  <summary>中止回调（仅通知 {r.notifyCallbacks.length}）</summary>
+                  {r.notifyCallbacks.map((c) => (
+                    <div key={c.id} className="orch-cb-item">
+                      <div className="mono">
+                        {c.from} → {c.target || 'conductor'} · {c.kind || 'callback'} · 仅通知（未唤醒目标）
                       </div>
                       <pre>{c.text}</pre>
                     </div>

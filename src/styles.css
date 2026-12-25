@@ -462,6 +462,24 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .orch-img-card figcaption { font-size: 11px; color: var(--text2); margin-top: 4px; }
 .orch-img-loading, .orch-img-err { font-size: 11px; color: var(--text2); margin: 4px 0; white-space: normal; }
 .orch-img-err { color: #ff9a9a; }
+/* 全屏看原图：遮罩层（层级高于 diff-modal 400 / modal-mask 300 / context-menu 200 / toast 100） */
+.orch-img-overlay {
+  position: fixed; inset: 0; z-index: 600; padding: 24px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .86); cursor: zoom-out;
+  white-space: normal;
+}
+.orch-img-overlay img {
+  display: block; width: auto; height: auto; max-width: 100%; max-height: 100%;
+  object-fit: contain; border-radius: 6px; background: #fff;
+  border: 1px solid var(--border); cursor: default;
+}
+.orch-img-overlay-x {
+  position: absolute; top: 12px; right: 16px; width: 28px; height: 28px; padding: 0;
+  border: none; border-radius: 50%; background: rgba(255, 255, 255, .2); color: #fff;
+  font-size: 16px; line-height: 28px; cursor: pointer;
+}
+.orch-img-overlay-x:hover { background: var(--red); }
 .llm-msg { font-size: 12px; padding: 6px 8px; border-radius: 6px; margin-top: 6px; }
 .llm-msg.ok { color: var(--green); background: rgba(0,180,90,.08); }
 .llm-msg.err { color: #ff9a9a; background: rgba(255,80,80,.08); }
@@ -735,3 +753,6 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .orch-sub-run-status { flex: none; }
 .orch-sub-run-proj { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
 .orch-sub-empty { font-size: 11px; padding: 1px 0; }
+/* 主 Agent 头部轻量指标：tokens 实时吞吐量（来自 token-throughput 插件） */
+.orch-tps-metric { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); color: var(--text2); font-size: 11px; white-space: nowrap; flex: none; }
+.orch-tps-metric.on { color: var(--text); border-color: var(--accent); }

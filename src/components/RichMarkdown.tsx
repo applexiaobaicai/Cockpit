@@ -17,7 +17,7 @@ const devdeck = () => (window as any).devdeck;
 
 export function ChatImage({ src, alt, caption }: { src: string; alt?: string; caption?: string }) {
   const [resolved, setResolved] = useState<{ ok: boolean; src?: string; error?: string } | null>(null);
-  const [zoom, setZoom] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [imgErr, setImgErr] = useState('');
   useEffect(() => {
     let alive = true;
@@ -45,6 +45,18 @@ export function ChatImage({ src, alt, caption }: { src: string; alt?: string; ca
       alive = false;
     };
   }, [src]);
+  // 全屏看原图：ESC 关闭（点遮罩 / 点关闭按钮同样关闭）
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPreview(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview]);
   const label = caption || alt || '';
   if (!resolved) return <div className="orch-img-loading">图片加载中…</div>;
   if (!resolved.ok) {
@@ -56,17 +68,45 @@ export function ChatImage({ src, alt, caption }: { src: string; alt?: string; ca
     );
   }
   return (
-    <figure className={'orch-img-card' + (zoom ? ' zoom' : '')}>
-      <img
-        src={resolved.src}
-        alt={label}
-        title={label || '点击放大/还原'}
-        onError={() => setImgErr('图片无法显示（格式不受支持或文件已损坏）')}
-        onClick={() => setZoom((z) => !z)}
-      />
-      {imgErr && <figcaption className="orch-img-err">{imgErr}</figcaption>}
-      {label && !imgErr && <figcaption>{label}</figcaption>}
-    </figure>
+    <>
+      <figure className="orch-img-card">
+        <img
+          src={resolved.src}
+          alt={label}
+          title={label || '点击放大看原图'}
+          onError={() => setImgErr('图片无法显示（格式不受支持或文件已损坏）')}
+          onClick={() => setPreview(true)}
+        />
+        {imgErr && <figcaption className="orch-img-err">{imgErr}</figcaption>}
+        {label && !imgErr && <figcaption>{label}</figcaption>}
+      </figure>
+      {preview && (
+        <div
+          className="orch-img-overlay"
+          role="dialog"
+          aria-modal="true"
+          title="点击空白处或按 ESC 关闭"
+          onClick={() => setPreview(false)}
+        >
+          <button
+            type="button"
+            className="orch-img-overlay-x"
+            title="关闭（ESC）"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPreview(false);
+            }}
+          >
+            ×
+          </button>
+          <img
+            src={resolved.src}
+            alt={label}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </>
   );
 }
 
