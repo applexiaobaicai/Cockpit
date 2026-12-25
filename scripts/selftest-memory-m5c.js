@@ -271,6 +271,68 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-memory-m5c-'));
   // 8) renderMemorySection 备忘录 + 失效
   // 9) 索引内存化（store 复用、不重复 load）
 
+  // ================= 9. 索引内存化（M5c-2a：已加载短路 / {force:true} / loadCount / revision） =================
+  console.log('\n=== 9. 索引内存化（M5c-2a：_loaded 短路 / {force:true} / loadCount / revision）===');
+  const idxDir = path.join(tmpRoot, 'c', 'cond_idx');
+  const stIdx = new MemoryStore(idxDir, 'cond_idx', { hitLevelThresholds: [50, 80, 100] });
+  ok('init 前：_loaded=false、loadCount=0、stats().loadCount=0',
+    stIdx._loaded === false && stIdx.loadCount === 0 && stIdx.stats().loadCount === 0,
+    JSON.stringify({ loaded: stIdx._loaded, lc: stIdx.loadCount, s: stIdx.stats().loadCount }));
+  {
+    const origRead = fs.readFileSync;
+    let reads = 0;
+    fs.readFileSync = function (file, ...rest) { reads += 1; return origRead.call(fs, file, ...rest); };
+    try {
+      stIdx.init();
+      ok('首次 init()：全量 load 1 次（readFileSync ≥1；_loaded=true、loadCount=1、stats().loadCount=1）',
+        stIdx._loaded === true && stIdx.loadCount === 1 && stIdx.stats().loadCount === 1 && reads >= 1,
+        JSON.stringify({ reads, lc: stIdx.loadCount }));
+      const rev1 = stIdx.stats().revision;
+      reads = 0;
+      stIdx.init();
+      ok('再次 init()（无 force）：已加载短路 → 0 次 readFileSync、loadCount 仍 1、revision 不变',
+        reads === 0 && stIdx.loadCount === 1 && stIdx.stats().revision === rev1,
+        JSON.stringify({ reads, lc: stIdx.loadCount, rev: stIdx.stats().revision, rev1 }));
+      reads = 0;
+      stIdx.load();
+      ok('再次 load()（无 force）：同样短路 → 0 次 readFileSync、loadCount 仍 1',
+        reads === 0 && stIdx.loadCount === 1, JSON.stringify({ reads, lc: stIdx.loadCount }));
+
+      stIdx.createTaskFragment({ id: 'run_i1', project: '/p/idx' }, { title: '索引测试', project: '/p/idx', prompt: '目标：只读定位' });
+      ok('createTaskFragment 后：索引已更新（byTaskId 含 frag_run_i1）、index.json 已落盘',
+        stIdx.stats().index.byTaskId >= 1 && fs.existsSync(path.join(idxDir, 'memory', 'index.json')));
+      const ext = JSON.parse(fs.readFileSync(path.join(idxDir, 'memory', 'fragments', 'frag_run_i1.json'), 'utf8'));
+      ext.id = 'frag_run_ext'; ext.taskId = 'run_ext'; ext.title = '外部进程写入';
+      fs.writeFileSync(path.join(idxDir, 'memory', 'fragments', 'frag_run_ext.json'), JSON.stringify(ext, null, 2));
+      stIdx.init();
+      ok('外部写入碎片后无 force init()：不重读（getFragmentById 查不到 frag_run_ext）',
+        stIdx.getFragmentById('frag_run_ext') === null && stIdx.loadCount === 1);
+      const rev2 = stIdx.stats().revision;
+      reads = 0;
+      stIdx.init({ force: true });
+      ok('init({force:true})：强制重读 → loadCount=2、能读到外部碎片 frag_run_ext、revision 严格增长',
+        stIdx.loadCount === 2 && stIdx.stats().loadCount === 2 && !!stIdx.getFragmentById('frag_run_ext') && stIdx.stats().revision > rev2,
+        JSON.stringify({ lc: stIdx.loadCount, rev: stIdx.stats().revision, rev2, reads }));
+      reads = 0;
+      stIdx.load({ force: true });
+      ok('load({force:true})：同样可重读（loadCount=3）', stIdx.loadCount === 3 && stIdx.stats().loadCount === 3, JSON.stringify({ lc: stIdx.loadCount }));
+      const rev3 = stIdx.stats().revision;
+      stIdx.rebuildIndex();
+      ok('rebuildIndex()：推进 revision（缓存失效）且 byTaskId 覆盖全部碎片',
+        stIdx.stats().revision > rev3 && Object.keys(stIdx.index.byTaskId).length === stIdx.fragments.size,
+        JSON.stringify({ rev: stIdx.stats().revision, rev3, byTask: stIdx.stats().index.byTaskId, n: stIdx.fragments.size }));
+      // 隔离不回归：conductorId 不符的碎片文件在 force 重载时仍被拒绝（不计入 fragments、计入 corrupt）
+      ext.id = 'frag_run_other'; ext.taskId = 'run_other'; ext.conductorId = 'cond_other';
+      fs.writeFileSync(path.join(idxDir, 'memory', 'fragments', 'frag_run_other.json'), JSON.stringify(ext, null, 2));
+      stIdx.load({ force: true });
+      ok('隔离：force 重载时 conductorId 不符的碎片被拒（getFragmentById=null、corrupt≥1）',
+        stIdx.getFragmentById('frag_run_other') === null && stIdx.stats().corrupt >= 1,
+        JSON.stringify({ corrupt: stIdx.stats().corrupt }));
+    } finally {
+      fs.readFileSync = origRead;
+    }
+  }
+
   // ================= 清理与隔离 =================
   console.log('\n=== 清理与隔离 ===');
   fs.rmSync(tmpRoot, { recursive: true, force: true });

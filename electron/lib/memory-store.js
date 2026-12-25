@@ -314,25 +314,32 @@ class MemoryStore {
     this.dirty = new Map();       // id -> 碎片对象（待写回队列，按最近写入排序）
     this._flushTimer = null;
     this.diskStamps = new Map();  // id -> `${mtimeMs}:${size}`（写回前比对，防覆盖外部改动）
-    this.revision = 0;            // 状态修订号：每次落盘/入队 +1（供上层缓存失效）
+    this.revision = 0;            // 状态修订号：每次落盘/入队/load/重建索引 +1（含 hit 计数/结构变化；上层缓存 key 直接使用）
     this.flushCount = 0;          // flush 批次数
     this.flushedIds = 0;          // 累计写回的碎片数
     this.flushSkipped = 0;        // 因磁盘被外部改动而放弃覆盖的碎片数
     this.flushErrors = 0;         // 写回失败次数
-    this._loaded = false;
+    this._loaded = false;         // 已加载短路标记：为 true 后 init()/load() 默认不再全量读盘（需重读传 { force: true }）
+    this.loadCount = 0;           // 完整 load() 次数（观测：确认跳过重复读盘；memoryDebug 观测的是本进程内存态）
   }
 
   // ---- 生命周期 ----
 
-  init() {
+  init(options) {
+    // 索引内存化：已加载则短路（不重复建目录/读 index.json 与全量碎片）；要强制重读传 { force: true }
+    if (this._loaded && !(options && options.force)) return this;
     fs.mkdirSync(this.fragmentsDir, { recursive: true });
     if (!fs.existsSync(this.hitsFile)) atomicWrite(this.hitsFile, '');
-    this.load();
+    this.load(options);
     return this;
   }
 
-  /** 加载：扫描 fragments/（跳过损坏并计数）→ 读 index.json，损坏/缺失/失配则 rebuildIndex() */
-  load() {
+  /**
+   * 加载：扫描 fragments/（跳过损坏并计数）→ 读 index.json，损坏/缺失/失配则 rebuildIndex()
+   * 索引内存化：已加载（_loaded）默认短路不再读盘；外部改动磁盘后需重读传 { force: true }。
+   */
+  load(options) {
+    if (this._loaded && !(options && options.force)) return this;
     try { this.flush(); } catch { /* 写回失败不阻塞加载 */ } // M5c-1：先落掉待合并的 hit 计数再全量重载
     this.fragments = new Map();
     this.corruptCount = 0;
@@ -358,6 +365,8 @@ class MemoryStore {
       this.index = normalizeIndex(idx);
     }
     this._loaded = true;
+    this.loadCount += 1;
+    this.revision += 1; // 重载（含外部改动）后推进修订号，让上层缓存（激活块/检索）失效
     return this;
   }
 
@@ -394,6 +403,7 @@ class MemoryStore {
     }
     this.index = idx;
     this.persistIndex();
+    this.revision += 1; // 索引重建视图变化 → 推进修订号，上层缓存失效
     return this.index;
   }
 
@@ -1119,6 +1129,7 @@ class MemoryStore {
       flushSkipped: this.flushSkipped,
       flushErrors: this.flushErrors,
       revision: this.revision,
+      loadCount: this.loadCount, // M5c-2a：完整 load() 次数（已加载短路不增）
     };
   }
 
