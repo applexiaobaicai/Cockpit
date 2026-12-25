@@ -347,7 +347,10 @@ class MemoryIntegration {
       const exclude = [];
       if (!o.includeOwnFragment && run.fragmentId) exclude.push(run.fragmentId);
       const cues = buildTaskCues(run);
-      const key = `task:${this.conductorId}:${run.id}:${run.project || ''}:${this._budgetChars()}`;
+      // M5c-2b：缓存 key 带 store.revision —— 索引/碎片状态变化后即失效，不再命中旧激活块文本
+      const st = this._store();
+      const rev = st && Number.isFinite(Number(st.revision)) ? Number(st.revision) : -1;
+      const key = `task:${this.conductorId}:${run.id}:${run.project || ''}:${this._budgetChars()}:r${rev}`;
       const cached = this._cacheGet(key);
       if (cached) return cached;
       const { block } = this._activateByCues(cues, {
@@ -489,16 +492,28 @@ class MemoryIntegration {
       const wantBudget = Number(o.budget);
       const budget = Math.max(0, Math.min(ACTIVATION_BUDGET_CHARS, Number.isFinite(wantBudget) && wantBudget > 0 ? Math.floor(wantBudget) : this._budgetChars()));
       if (budget <= 0) return empty;
+      // M5c-2b：系统记忆文本块小缓存（key 含全部影响输出的入参 + store.revision）；
+      // 命中直接返回上次结果，只读语义不变（不写 hits.jsonl / 不动 _lastTurn 去重 / 不改 store 状态）
+      const rev = Number.isFinite(Number(store.revision)) ? Number(store.revision) : -1;
+      const key = `recall:${this.conductorId}:${limit}:${budget}:r${rev}:${text}`;
+      const cached = this._cacheGet(key);
+      if (cached && typeof cached === 'object' && Array.isArray(cached.ids)) return cached;
       // 只读索引查询：text 走 cueMatchScore 打分；不写盘、不写 hits、不触发 activate 去重
       const res = store.queryIndex({ text, limit });
       const rows = (res && Array.isArray(res.fragments) ? res.fragments : []).filter((f) => f && f.id && (f.score == null || f.score > 0)).slice(0, limit);
-      if (!rows.length) return empty;
+      if (!rows.length) {
+        const none = { block: '', ids: [], count: 0 };
+        this._cacheSet(key, none);
+        return none;
+      }
       const ids = rows.map((f) => String(f.id));
       const block = store.buildActivationBlock(
         ids.map((id) => ({ fragmentId: id, cue: text.slice(0, 60), reason: 'recall_memory' })),
         { budgetChars: budget },
       ) || '';
-      return { block: String(block).slice(0, budget), ids, count: ids.length };
+      const out = { block: String(block).slice(0, budget), ids, count: ids.length };
+      this._cacheSet(key, out);
+      return out;
     } catch (e) {
       this._fail('recall', e);
       return empty;

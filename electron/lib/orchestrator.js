@@ -1199,18 +1199,37 @@ class Orchestrator extends EventEmitter {
     return mem;
   }
 
-  renderMemorySection(mem) {
+  renderMemorySection(mem, cid) {
     const entries = mem && Array.isArray(mem.entries) ? mem.entries : [];
     const faded = Number(mem && mem.faded) || 0;
     const folded = Number(mem && mem.folded) || 0;
     if (!entries.length && !faded && !folded) return '';
+    // M5c-2b：备忘录缓存（同 conductor + 同 store.revision + 同 mem 结构 → 复用上次渲染结果）。
+    // 缓存只放实例字段 memSectionMemo，绝不写进 mem（mem 会被 saveConductorMemory 持久化进 memory.json）；
+    // conductor 由调用方传入的 cid（内部取自 conductor.id），store 一律经 this.memoryFor 取，不接受外部伪造。
+    // store 不可用/异常时 rev=null → 直接按原逻辑渲染（降级容错不变）。
+    const id = String(cid != null ? cid : (this.conductorId || ''));
+    let rev = null;
+    if (id) {
+      try {
+        const it = this.memoryFor(id);
+        const st = it && typeof it._store === 'function' ? it._store() : null;
+        if (st && Number.isFinite(Number(st.revision))) rev = Number(st.revision);
+      } catch { rev = null; }
+    }
+    const sig = `${folded}:${faded}:${entries.length}`;
+    const memo = rev != null ? (this.memSectionMemo || (this.memSectionMemo = new Map())) : null;
+    const hit = memo ? memo.get(id) : null;
+    if (hit && hit.rev === rev && hit.sig === sig && hit.mem === mem) return hit.text;
     const label = { user: '用户', assistant: '助手', tool: '工具' };
     const lines = entries.map((e) => `- [${label[e.role] || '记忆'}] ${e.text}`);
     const parts = [`## 长期记忆（较早 ${folded} 条消息的压缩记忆；遵循“舍远取近”：越早越简略）`];
     if (lines.length) parts.push(lines.join('\n'));
     if (faded > 0) parts.push(`（更早的 ${faded} 条记忆已随时间淡化；完整原始会话仍保存在本机历史中）`);
     parts.push('说明：以上是压缩记忆，只有最近对话保留原文；更早的细节可能已简略或淡化，不确定时不要臆测。');
-    return parts.join('\n');
+    const text = parts.join('\n');
+    if (memo) memo.set(id, { rev, sig, mem, text });
+    return text;
   }
 
   // 构造发给模型的上下文：近景（最近对话的模型视图）+ 远景（长期记忆压缩摘要）
@@ -1283,7 +1302,7 @@ class Orchestrator extends EventEmitter {
         }
       }
     }
-    const memText = this.renderMemorySection(mem);
+    const memText = this.renderMemorySection(mem, c.id || this.conductorId);
     const sysBase = this.conductorBrief(c.id || this.conductorId);
     let skillsText = '';
     try {

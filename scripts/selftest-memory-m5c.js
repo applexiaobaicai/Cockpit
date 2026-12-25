@@ -264,12 +264,114 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-memory-m5c-'));
     orch.memory = origMgr;
   }
 
-  // ================= 6-9. M5c-2（docs :394）留空 =================
-  console.log('\n=== 6-9. M5c-2（:394）断言留待下一轮（本轮不实现）===');
-  // 6) 激活块文本小缓存（store.revision 失效）
-  // 7) recall() 块缓存 + 失效
-  // 8) renderMemorySection 备忘录 + 失效
-  // 9) 索引内存化（store 复用、不重复 load）
+  // ================= 6. 激活块小缓存（M5c-2b：taskActivation 缓存 key 含 store.revision） =================
+  console.log('\n=== 6. taskActivation 激活块缓存（key 含 store.revision） ===');
+  const taDir = path.join(tmpRoot, 'c', 'cond_ta');
+  const itTa = bridge.createManager().forConductor(taDir, 'cond_ta');
+  itTa.recordTask({ id: 'run_ta1', project: '/p/ta', title: 'TA 前置任务', prompt: '目标：只读定位' });
+  const stTa = itTa._store();
+  const taHitsFile = path.join(taDir, 'memory', 'hits.jsonl');
+  const taHits = () => { try { return fs.readFileSync(taHitsFile, 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+  const taRun = { id: 'run_ta2', project: '/p/ta' };
+  const ta1 = itTa.taskActivation(taRun, { reason: 'dispatch', turnId: 'ta:1' });
+  ok('首次 taskActivation 返回非空激活块（含相关碎片标题）', ta1.includes('TA 前置任务'), `len=${ta1.length} rev=${stTa.revision}`);
+  const ta2 = itTa.taskActivation(taRun, { reason: 'dispatch', turnId: 'ta:1' }); // 同轮去重 → revision 不变 → 新块写入缓存
+  const taLinesBeforeHit = taHits();
+  const taRevBeforeHit = stTa.revision;
+  const ta3 = itTa.taskActivation(taRun, { reason: 'dispatch', turnId: 'ta:1' });
+  ok('同 revision 再调 → 命中缓存（同一字符串、不再写 hits.jsonl、revision 不变）',
+    ta3 === ta2 && taHits() === taLinesBeforeHit && stTa.revision === taRevBeforeHit,
+    JSON.stringify({ same: ta3 === ta2, lines: [taLinesBeforeHit, taHits()], rev: [taRevBeforeHit, stTa.revision] }));
+  ok('激活块缓存 key 带 revision（blocks 里有 ...:r<revision> 键）',
+    [...itTa.blocks.keys()].some((k) => k.startsWith('task:cond_ta:run_ta2:') && k.endsWith(`:r${stTa.revision}`)),
+    [...itTa.blocks.keys()].join(' | '));
+  stTa.createTaskFragment({ id: 'run_ta3', project: '/p/ta' }, { title: 'TA 新增碎片', project: '/p/ta', prompt: '目标：只读定位' });
+  const taRevAfterAdd = stTa.revision;
+  const ta4 = itTa.taskActivation(taRun, { reason: 'dispatch', turnId: 'ta:1' });
+  ok('store.revision 变化后 taskActivation 重算（不再命中旧文本、块含新碎片）',
+    taRevAfterAdd > taRevBeforeHit && ta4 !== ta2 && ta4.includes('TA 新增碎片') && taHits() > taLinesBeforeHit,
+    JSON.stringify({ rev: [taRevBeforeHit, taRevAfterAdd], hits: taHits(), hasNew: ta4.includes('TA 新增碎片') }));
+
+  // ================= 7. recall() 系统记忆文本块小缓存（key 含入参 + store.revision） =================
+  console.log('\n=== 7. recall() 系统记忆文本块缓存（同 revision 命中 / revision 变化失效） ===');
+  const origQueryIndex = stTa.queryIndex.bind(stTa);
+  let qCalls = 0;
+  stTa.queryIndex = (...a) => { qCalls += 1; return origQueryIndex(...a); };
+  try {
+    const taHitsBeforeRecall = taHits();
+    const taTurnBeforeRecall = JSON.stringify(stTa._lastTurn || null);
+    const r1 = itTa.recall({ query: 'TA 前置任务', limit: 2 });
+    ok('recall 首次返回非空块（[任务记忆激活]）', r1.count >= 1 && r1.block.startsWith('[任务记忆激活]'), `count=${r1.count} len=${r1.block.length}`);
+    const r2 = itTa.recall({ query: 'TA 前置任务', limit: 2 });
+    ok('同入参 + 同 revision → recall 缓存命中（同一块文本、未再走 store.queryIndex）',
+      qCalls === 1 && r2.block === r1.block && JSON.stringify(r2.ids) === JSON.stringify(r1.ids),
+      JSON.stringify({ qCalls, same: r2.block === r1.block }));
+    const rLimit = itTa.recall({ query: 'TA 前置任务', limit: 1 });
+    ok('limit 不同 → 独立缓存键（重新查、count=1）', rLimit.count === 1 && qCalls === 2, `qCalls=${qCalls} count=${rLimit.count}`);
+    stTa.createTaskFragment({ id: 'run_ta4', project: '/p/ta' }, { title: 'TA 缓存测试四', project: '/p/ta', prompt: '目标：只读定位' });
+    const taRevAfterAdd2 = stTa.revision;
+    const r3 = itTa.recall({ query: 'TA 前置任务', limit: 2 });
+    ok('store.revision 变化后 recall 缓存失效并重算（重新走 store.queryIndex）',
+      qCalls === 3 && taRevAfterAdd2 > taRevAfterAdd && r3.block.startsWith('[任务记忆激活]'),
+      JSON.stringify({ qCalls, rev: [taRevAfterAdd, taRevAfterAdd2] }));
+    ok('recall 缓存不改只读语义（hits.jsonl 行数不变 / _lastTurn 去重状态不变）',
+      taHits() === taHitsBeforeRecall && JSON.stringify(stTa._lastTurn || null) === taTurnBeforeRecall,
+      JSON.stringify({ hits: [taHitsBeforeRecall, taHits()], turn: taTurnBeforeRecall }));
+  } finally {
+    delete stTa.queryIndex;
+  }
+
+  // ================= 8. renderMemorySection 备忘录（M5c-2b：revision 失效 / 缓存不进 mem） =================
+  console.log('\n=== 8. renderMemorySection 备忘录（revision 失效、缓存不写进 mem） ===');
+  const memoDir = path.join(tmpRoot, 'conductors_memo');
+  const mcid = 'cond_memo';
+  const mcond = {
+    id: mcid,
+    name: 'memo',
+    messages: [],
+    memory: { schema: 2, entries: [{ id: 'm1', role: 'user', text: '第一条记忆', level: 3, hits: 0, refs: [], updatedAt: 0 }], folded: 2, faded: 1, updatedAt: 0 },
+  };
+  orch.conductorsDir = memoDir;
+  orch.conductors = new Map([[mcid, mcond]]);
+  orch.conductorId = mcid;
+  orch.memory = bridge.createManager();
+  try {
+    const itMemo = orch.memoryFor(mcid);
+    const stMemo = itMemo && typeof itMemo._store === 'function' ? itMemo._store() : null;
+    ok('orchestrator.memoryFor → 备忘录取 revision 的 store 可用', !!stMemo);
+    const memKeysBefore = Object.keys(mcond.memory).sort().join(',');
+    const sec1 = orch.renderMemorySection(mcond.memory, mcid);
+    ok('renderMemorySection 渲染出记忆段（含条目与折叠数）', sec1.includes('第一条记忆') && sec1.includes('较早 2 条'), `len=${sec1.length}`);
+    ok('renderMemorySection 未往 mem 写缓存字段（mem 键集不变）',
+      Object.keys(mcond.memory).sort().join(',') === memKeysBefore, Object.keys(mcond.memory).join(','));
+    const memoEntry = orch.memSectionMemo && orch.memSectionMemo.get(mcid);
+    ok('备忘录落在 orchestrator 实例字段并记录 store.revision',
+      !!memoEntry && memoEntry.rev === stMemo.revision, JSON.stringify(memoEntry && { rev: memoEntry.rev, sig: memoEntry.sig }));
+    orch.saveConductorMemory(mcond);
+    const memJson = JSON.parse(fs.readFileSync(path.join(memoDir, mcid, 'memory.json'), 'utf8'));
+    ok('memory.json 无新增缓存字段（无 memo/cache/rev/sig 等键）',
+      !Object.keys(memJson).some((k) => /memo|cache|rev|sig/i.test(k)), Object.keys(memJson).join(','));
+    mcond.memory.entries[0].text = '第一条记忆（已改）';
+    const sec2 = orch.renderMemorySection(mcond.memory, mcid);
+    ok('同 conductor + 同 revision + 同 mem 结构 → 备忘录命中（复用上次渲染结果）', sec2 === sec1, `same=${sec2 === sec1}`);
+    stMemo.createTaskFragment({ id: 'run_memo1', project: '/p/memo' }, { title: '备忘录碎片', project: '/p/memo', prompt: '目标：只读定位' });
+    const memoRev2 = stMemo.revision;
+    const sec3 = orch.renderMemorySection(mcond.memory, mcid);
+    ok('store.revision 变化 → 备忘录失效并刷新（反映 mem 最新内容）',
+      memoRev2 > memoEntry.rev && sec3 !== sec1 && sec3.includes('第一条记忆（已改）') && orch.memSectionMemo.get(mcid).rev === memoRev2,
+      JSON.stringify({ rev: [memoEntry.rev, memoRev2] }));
+    orch.conductorsDir = '';
+    let secDeg = '';
+    let threwDeg = false;
+    try { secDeg = orch.renderMemorySection(mcond.memory, mcid); } catch { threwDeg = true; }
+    ok('store 不可用时降级渲染（不抛错、仍返回原文本）', !threwDeg && secDeg === sec3, `same=${secDeg === sec3}`);
+  } finally {
+    orch.conductorsDir = origDir;
+    orch.conductors = origConds;
+    orch.conductorId = origCid;
+    orch.memory = origMgr;
+    if (orch.memSectionMemo) orch.memSectionMemo.clear();
+  }
 
   // ================= 9. 索引内存化（M5c-2a：已加载短路 / {force:true} / loadCount / revision） =================
   console.log('\n=== 9. 索引内存化（M5c-2a：_loaded 短路 / {force:true} / loadCount / revision）===');
