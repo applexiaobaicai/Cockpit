@@ -93,7 +93,7 @@ const big = (prefix, n) => prefix + 'x'.repeat(Math.max(0, n - prefix.length));
   ok('高权重项 e_hi 未被淘汰', mA.entries.some((e) => e.id === 'e_hi') && mA.entries.some((e) => e.id === 'e_mid'), 'e_hi,e_mid 保留');
   ok('输出总长 ≤ MEMORY_CONTEXT_CHARS', totalOf(mA.entries) <= LIMIT, `total=${totalOf(mA.entries)}`);
 
-  // 场景 B：降级顺序也按归一化权重（低权重先降级 level1→2 压缩文本）
+  // 场景 B：压缩顺序按归一化权重（低权重先压缩文本、不提升等级）
   const cB = {
     id: 'cond_m4_downgrade',
     memory: {
@@ -108,8 +108,8 @@ const big = (prefix, n) => prefix + 'x'.repeat(Math.max(0, n - prefix.length));
   const mB = orch.applyMemoryBudget(cB);
   const hiB = mB.entries.find((e) => e.id === 'd_hi');
   const loB = mB.entries.find((e) => e.id === 'd_lo');
-  ok('降级先动低权重项（d_lo → level2 且文本压缩到 ≤90），高权重项保持原样',
-    !!hiB && !!loB && loB.level === 2 && loB.text.length <= 90 && hiB.level === 1 && hiB.text.length > 1000,
+  ok('压缩先动低权重项（d_lo 文本压缩到 ≤90 且等级保持 L1），高权重项保持原样',
+    !!hiB && !!loB && loB.level === 1 && loB.text.length <= 90 && hiB.level === 1 && hiB.text.length > 1000,
     `hi(L${hiB && hiB.level},len=${hiB && hiB.text.length}) lo(L${loB && loB.level},len=${loB && loB.text.length})`);
   ok('B：无淘汰（faded=0）且总长 ≤ MEMORY_CONTEXT_CHARS',
     mB.faded === 0 && totalOf(mB.entries) <= LIMIT, `faded=${mB.faded} total=${totalOf(mB.entries)}`);

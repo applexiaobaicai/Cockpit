@@ -1123,7 +1123,7 @@ class Orchestrator extends EventEmitter {
     }
   }
 
-  // 把长期记忆控制在预算内：低归一化权重者先压缩（level 1→2），仍超出则低权重者先淡化
+  // 把长期记忆控制在预算内：低归一化权重者先压缩文本（不改等级），仍超出则低权重者先淡化
   applyMemoryBudget(c) {
     const mem = (c && c.memory) || emptyConductorMemory();
     const entries = Array.isArray(mem.entries) ? mem.entries.slice() : [];
@@ -1150,7 +1150,7 @@ class Orchestrator extends EventEmitter {
       if (total <= MEMORY_CONTEXT_CHARS) break;
       const e = entries[i];
       if ((e.level || 1) < 2) {
-        const nextEntry = { ...e, level: 2, text: clipOneLine(e.text, 90) };
+        const nextEntry = { ...e, text: clipOneLine(e.text, 90) };
         total += entrySize(nextEntry) - entrySize(e);
         entries[i] = nextEntry;
       }

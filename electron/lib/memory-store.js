@@ -892,6 +892,8 @@ class MemoryStore {
     }
     const ps = normalizeWeights(list.map((f) => f.stats.rawWeight));
     const out = list.map((frag, i) => {
+      // 派生字段：仅供 debugDump/stats 观测与本次返回排序（= normalizeWeights(rawWeight) 的归一化结果），
+      // 不作为权重计算输入；阈值/淘汰决策一律回到 rawWeight 计算
       frag.stats.normalizedWeight = ps[i];
       this._persistFragment(frag);
       return { fragmentId: frag.id, taskId: frag.taskId, level: frag.stats.level, status: frag.stats.status, rawWeight: frag.stats.rawWeight, normalizedWeight: ps[i] };
@@ -963,6 +965,8 @@ class MemoryStore {
     const entries = (Array.isArray(memoryEntries) ? memoryEntries : []).map((src) => {
       const e = Object.assign({}, src);
       const refs = Array.isArray(e.refs) ? e.refs : [];
+      const prevLevel = e.level;
+      const prevLinked = JSON.stringify(src.linkedFragments || null);
       e.refs = refs;
       const frags = [];
       for (const r of refs) {
@@ -979,7 +983,9 @@ class MemoryStore {
       } else if (e.rawWeight == null) {
         e.rawWeight = rawWeight({ level: num(e.level, 1), hits: num(e.hits, 0), emphasisCount: num(e.emphasisCount, 0), lastHitAt: e.lastHitAt || null, updatedAt: e.updatedAt || now, createdAt: e.createdAt || now }, now, {});
       }
-      e.updatedAt = now;
+      // 仅当实质内容（level / refs 融合出的 linkedFragments）真的变化时才刷新 updatedAt；
+      // rawWeight 属派生字段，不算内容变化（否则每次融合都把 age 归零，长期条目永不衰减）
+      if (e.level !== prevLevel || JSON.stringify(e.linkedFragments || null) !== prevLinked) e.updatedAt = now;
       return e;
     });
     return { entries, merged, missingRefs };

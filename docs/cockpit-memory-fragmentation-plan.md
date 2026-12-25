@@ -214,7 +214,7 @@ raw_i = base_i
       × (1 + γ·linkStrength_i)          // γ = 0.3
 
 r(age, level) = 0.5 ^ (age / halfLife(level))
-halfLife(level) = [6, 12, 24, 48, 96]（按回合/或按小时统一，实现时二选一）
+halfLife(level) = [6, 12, 24, 48, 96]（已选定：按小时）
 ```
 
 **归一化与淘汰**
@@ -430,4 +430,4 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 | 命中 Top-K / 阈值 | 3 / 0.8 |
 | 同轮重复命中 | 只计 1 次 |
 | 等级升级阈值 | hits: 2/5/10 或 emphasis ≥ 1 |
-| 半衰期（回合） | L1..L5 = 6/12/24/48/96 |
+| 半衰期（小时） | L1..L5 = 6/12/24/48/96 |
