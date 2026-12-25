@@ -12,6 +12,7 @@ const attach = require('./attachments');
 const usageParser = require('./usage');
 const skills = require('./skills');
 const memoryBridge = require('./memory-integration');
+const memoryStore = require('./memory-store');
 const agentTools = require('./agent-tools');
 
 /**
@@ -1024,7 +1025,7 @@ class Orchestrator extends EventEmitter {
     }
   }
 
-  // 把长期记忆控制在预算内：旧的先压缩（level 1→2），仍超出则最旧的随时间淡化
+  // 把长期记忆控制在预算内：低归一化权重者先压缩（level 1→2），仍超出则低权重者先淡化
   applyMemoryBudget(c) {
     const mem = (c && c.memory) || emptyConductorMemory();
     const entries = Array.isArray(mem.entries) ? mem.entries.slice() : [];
@@ -1037,7 +1038,18 @@ class Orchestrator extends EventEmitter {
       }
     };
     let total = entries.reduce((s, e) => s + entrySize(e), 0);
-    for (let i = 0; i < entries.length && total > MEMORY_CONTEXT_CHARS; i++) {
+    // 排序键：归一化权重 p_i 升序（与 memory-store.decayAndNormalize 同一套 rawWeight + normalizeWeights）
+    // p_i 小者先降级/淘汰；差值 ≤ 舍入误差界（5e-7×条数，normalizeWeights 末项浮点修正）视为同权 →
+    // 按 level 升序 → 原顺序（越早越先淡化，旧数据等权时保持原 FIFO 行为）
+    const now = Date.now();
+    const ps = memoryStore.normalizeWeights(entries.map((e) => memoryStore.rawWeight(e, now, {})));
+    const pEps = 5e-7 * Math.max(1, entries.length);
+    const order = entries.map((e, i) => i).sort((a, b) =>
+      (Math.abs(ps[a] - ps[b]) <= pEps ? 0 : ps[a] - ps[b]) ||
+      ((Number(entries[a] && entries[a].level) || 1) - (Number(entries[b] && entries[b].level) || 1)) ||
+      (a - b));
+    for (const i of order) {
+      if (total <= MEMORY_CONTEXT_CHARS) break;
       const e = entries[i];
       if ((e.level || 1) < 2) {
         const nextEntry = { ...e, level: 2, text: clipOneLine(e.text, 90) };
@@ -1045,12 +1057,14 @@ class Orchestrator extends EventEmitter {
         entries[i] = nextEntry;
       }
     }
-    while (total > MEMORY_CONTEXT_CHARS && entries.length) {
-      const e = entries.shift();
-      total -= entrySize(e);
+    const removed = new Set();
+    for (const i of order) {
+      if (total <= MEMORY_CONTEXT_CHARS) break;
+      total -= entrySize(entries[i]);
+      removed.add(i);
       faded++;
     }
-    mem.entries = entries;
+    mem.entries = entries.filter((e, i) => !removed.has(i));
     mem.faded = faded;
     return mem;
   }
