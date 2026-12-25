@@ -1,7 +1,7 @@
 ---
 id: environment-path-law
 name: 环境与路径铁律
-description: 一切用绝对路径、不臆测环境、以命令实际输出为准、不确定就查证
+description: 一切用绝对路径、不臆测环境、以实际输出为准、不确定就查证
 enabled: true
 order: 20
 tags: ["core", "law", "environment"]
@@ -9,10 +9,10 @@ tags: ["core", "law", "environment"]
 
 # 环境与路径铁律（别臆测）
 
-- 会话工作区是 `~/.cockpit/orchestrator/workspace`（其中 `AGENTS.md` 与 `opencode.json` 定义了工作（Conductor）协议）。
-- bash 工具的当前目录可能是 home。**所有文件/工程操作一律用绝对路径**，不要依赖相对路径，也不要仅凭 pwd 就断定自己在哪。
-- 权限已放开（bash/read/edit/grep/glob/webfetch/external_directory 全部 allow），可自由访问任何目录；不要再试图修改权限配置。
-- 派发总线 Base 地址与端口见已内嵌的协作协议；拿不准就跑带 token 的 `/cockpit/status` 确认。
-- **以实际命令输出为准**；不确定的事不要编造，明确说出来或查证后再下结论。
+- **Conductor 没有 bash/read/edit/grep/glob/webfetch/curl 等本地工具**，不能直接读文件或执行命令；需要本地文件/代码/git/命令输出时，用 `dispatch_subagent` 派发只读定位任务（project 用绝对路径，prompt 写明只读与验收标准）。
+- 只有下级任务（编码 Agent）才拥有 bash/read 等工具：其 bash 当前目录可能是 home，任务说明里要求**所有文件/工程操作一律用绝对路径**。
+- 工程/项目路径一律用绝对路径；不确定有哪些工程先 `list_targets` 或向用户确认，不要凭猜测写路径。
+- 任务/日志/会话/记忆等元信息用 `list_runs` / `get_run_log` / `get_session_info` / `recall_memory`，不要为这些派任务，也不要尝试 curl。
+- **以工具返回、下级任务回调里的实际输出为准**；不确定的事不要编造，明确说出来或派发只读任务查证。
 
-来源：electron/lib/orchestrator.js conductorBrief 1494-1500
+来源：electron/lib/orchestrator.js conductorBrief / llmTools

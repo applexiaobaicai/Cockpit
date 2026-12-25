@@ -41,9 +41,10 @@ const DESIGN_HEADING = '### skill: 设计模式铁律 (design-patterns)';
 const real = lib.createSkills({ coreDir: SKILLS_DIR });
 const listed = real.list();
 const byId = new Map(listed.core.map((s) => [s.id, s]));
-ok('仓库 skills 解析出 8 条核心 skill', listed.core.length === 8, `got=${listed.core.length} warn=${listed.warn.join(';')}`);
+ok('仓库 skills 解析出 9 条核心 skill', listed.core.length === 9, `got=${listed.core.length} warn=${listed.warn.join(';')}`);
 ok('design-patterns appliesTo === code,design', byId.get('design-patterns') && byId.get('design-patterns').appliesTo === 'code,design', String(byId.get('design-patterns') && byId.get('design-patterns').appliesTo));
 ok('其余 7 条 appliesTo 均为 all', ALWAYS_SKILLS.every((id) => byId.get(id) && byId.get(id).appliesTo === 'all'));
+ok('no-unrelated-code-edits 存在且 appliesTo === code', byId.has('no-unrelated-code-edits') && byId.get('no-unrelated-code-edits').appliesTo === 'code', String(byId.get('no-unrelated-code-edits') && byId.get('no-unrelated-code-edits').appliesTo));
 
 function prompt(opts) {
   return real.renderForPrompt('cond_test', opts);

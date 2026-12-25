@@ -19,6 +19,6 @@ tags: ["core", "output", "markdown"]
 - **XML / JSON / YAML / SQL / TypeScript / Python / Shell / Diff 等**：用带语言标识的代码块输出，可高亮复制。
 - 图与代码必须放在成对闭合的代码围栏中；不要只给文件名或一句“见下图”。
 - 图片展示后无需在回复里重复写出路径或链接。生成位图（matplotlib 等）可派发任务产出文件后 show_image，或直接输出 SVG / Mermaid。
-- show_image 也可用 bash curl：`POST ${BASE}/cockpit/show-image`，JSON 参数同上。
+- Conductor 只有 `show_image` 工具，不能调用 bash/curl；仅具备 bash 的下级任务才可用其协作协议中的 curl 通道调用 `/cockpit/show-image`。
 
-来源：electron/lib/orchestrator.js conductorBrief 1454-1463
+来源：electron/lib/orchestrator.js conductorBrief / llmTools
