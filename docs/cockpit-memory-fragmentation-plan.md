@@ -372,12 +372,14 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 - [ ] 端到端测试：折叠→回调→上下文出现原约束/决策。
 
 ### M3 检索、命中模型与工具（P2）
-- [ ] 用户消息线索抽取 + Top-K 检索激活。
-- [ ] `hits.jsonl` 审计、命中去重、`hitCount/lastHitAt` 持久化。
-- [ ] 强调检测（关键词 + 重复事实）→ `emphasisCount++` / `level↑`。
-- [ ] 共现 links 强化。
-- [ ] 新增 `recall_memory` 工具并接入 `conductorBrief` 工具说明与隔离校验。
-- [ ] 测试：命中加权、等级升级、跨工作隔离。
+- [x] 用户消息线索抽取 + Top-K 检索激活。
+- [x] `hits.jsonl` 审计、命中去重、`hitCount/lastHitAt` 持久化。
+- [x] 强调检测（关键词 + 重复事实）→ `emphasisCount++` / `level↑`。
+- [x] 共现 links 强化。
+- [x] 新增 `recall_memory` 工具并接入 `conductorBrief` 工具说明与隔离校验。
+- [x] 测试：命中加权、等级升级、跨工作隔离。
+
+已实现：`electron/lib/memory-store.js`（`queryIndex:604`、`activate:746` 命中/共现 links、`markEmphasis:801`、`hits.jsonl:305/580`）、`electron/lib/memory-integration.js`（线索 `:87/107/372`、强调 `:414-440`、recall `:451-478`）、`electron/lib/orchestrator.js`（`recall_memory:2205/2330`、`conductorBrief:1675-1676`）；测试：`scripts/selftest-memory-m3.js` / `scripts/selftest-memory-m3b.js`。
 
 ### M4 权重淘汰与长期记忆融合（P2）
 - [ ] `applyMemoryBudget` 改用归一化权重淘汰/降级。

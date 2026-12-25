@@ -4,7 +4,8 @@
 //  2) emphasisActivation：强调关键词 → markEmphasis（emphasisCount++ / level↑、hits.jsonl type:'emphasis'）；
 //     重复事实（同句再发 / 同消息重复）→ 不新增 fact 只 emphasisCount++；
 //     无强调词 / 未知目标不写盘；store 抛错降级不抛；跨主 Agent 隔离；recall 只读语义不回退；
-//  3) orchestrator.directTurn 端到端：用户消息含强调 → 碎片等级/emphasisCount 提升 + hits.jsonl 含 emphasis。
+//  3) orchestrator.directTurn 端到端：用户消息含强调 → 碎片等级/emphasisCount 提升 + hits.jsonl 含 emphasis；
+//  4) activate 共现 links 强化：同轮 ≥2 碎片互加 coactivated link（weight += 0.1，上限 1.0）、同轮去重不重复累加。
 // 用法：node scripts/selftest-memory-m3b.js
 const fs = require('fs');
 const os = require('os');
@@ -266,6 +267,38 @@ function readHits(memDir) {
     `ec=${fAfter4.stats.emphasisCount} L${L0b}→L${fAfter4.stats.level}`);
   ok('修复1：turnActivation 不含 emphasis 专属标注（无二次注入块）',
     !/命中方式：[^\n]*emphasis/.test(turnAct1), (turnAct1.split('\n').find((l) => l.includes('命中方式')) || '(无)').slice(0, 60));
+
+  // ================= 4. 共现 links 强化（同轮 ≥2 碎片互加 weight，上限 1.0）=================
+  console.log('\n=== 4. memory-store.activate 共现 links 强化 ===');
+  const linkDir = path.join(tmpRoot, 'l', 'cond_link');
+  const linkInteg = new bridge.MemoryIntegration(linkDir, 'cond_link');
+  linkInteg.recordTask({ id: 'run_l1', project: path.join(tmpRoot, 'proj'), title: '共现碎片甲' });
+  linkInteg.recordTask({ id: 'run_l2', project: path.join(tmpRoot, 'proj'), title: '共现碎片乙' });
+  const linkStore = linkInteg._store();
+  const l1Id = linkStore.getFragmentByTaskId('run_l1').id;
+  const l2Id = linkStore.getFragmentByTaskId('run_l2').id;
+  const linkOf = (id, target) => ((linkStore.getFragmentById(id).links || []).find((l) => l.target === target) || null);
+  const lNow = Date.now();
+  // 4.1 同轮同时激活 2 个碎片 → 双向生成 coactivated link，weight = defaultLinkWeight(0.5) + coactivationBoost(0.1)
+  linkStore.activate([l1Id, l2Id], { turnId: 'turn:link1', now: lNow });
+  const ab1 = linkOf(l1Id, l2Id);
+  const ba1 = linkOf(l2Id, l1Id);
+  ok('同轮共现：双向生成 relation=coactivated 的 link 且 weight=0.5+0.1=0.6',
+    !!ab1 && !!ba1 && ab1.relation === 'coactivated' && ba1.relation === 'coactivated' &&
+    Math.abs(ab1.weight - 0.6) < 1e-9 && Math.abs(ba1.weight - 0.6) < 1e-9,
+    JSON.stringify({ ab: ab1, ba: ba1 }));
+  // 4.2 同轮去重：同 turnId 再激活不重复累加 weight
+  linkStore.activate([l1Id, l2Id], { turnId: 'turn:link1', now: lNow + 1 });
+  const ab2 = linkOf(l1Id, l2Id);
+  ok('同轮去重：同一 turnId 再激活不重复累加 weight（仍 0.6）',
+    !!ab2 && Math.abs(ab2.weight - 0.6) < 1e-9, JSON.stringify(ab2));
+  // 4.3 跨轮反复共现 → weight 递增并封顶 1.0
+  for (let t = 0; t < 12; t++) linkStore.activate([l1Id, l2Id], { turnId: `turn:link_cap${t}`, now: lNow + 10 + t });
+  const abCap = linkOf(l1Id, l2Id);
+  const baCap = linkOf(l2Id, l1Id);
+  ok('反复共现：weight 封顶 1.0 不超过 maxLinkWeight',
+    !!abCap && !!baCap && abCap.weight === 1.0 && baCap.weight === 1.0,
+    JSON.stringify({ ab: abCap && abCap.weight, ba: baCap && baCap.weight }));
 
   // 收尾清理
   fs.rmSync(tmpRoot, { recursive: true, force: true });
