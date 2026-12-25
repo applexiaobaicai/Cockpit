@@ -132,7 +132,8 @@ class Orchestrator extends EventEmitter {
     // 主 Agent（工作）当前进行中的回合：runId(cn_) -> { conductorId, ctrl, startedAt, aborted }
     // 供 abortConductorTurn(conductorId) 随时中止该工作正在请求模型的那一轮（幂等）
     this.activeTurns = new Map();
-    this.memory = memoryBridge.createManager();
+    // M4b：碎片激活后同步提升 refs 关联的长期记忆条目权重（onActivated 钩子见 onFragmentsActivated）
+    this.memory = memoryBridge.createManager({ onActivated: (cid, ids) => this.onFragmentsActivated(cid, ids) });
   }
 
   init(opts = {}) {
@@ -622,7 +623,7 @@ class Orchestrator extends EventEmitter {
     try {
       const id = String(cid || this.conductorId || '').trim();
       if (!id || !this.conductorsDir) return null;
-      if (!this.memory) this.memory = memoryBridge.createManager();
+      if (!this.memory) this.memory = memoryBridge.createManager({ onActivated: (cid, ids) => this.onFragmentsActivated(cid, ids) });
       return this.memory.forConductor(this.conductorDir(id), id);
     } catch {
       return null;
@@ -982,14 +983,27 @@ class Orchestrator extends EventEmitter {
       const entries = Array.isArray(raw && raw.entries)
         ? raw.entries
             .filter((e) => e && typeof e.text === 'string')
-            .map((e) => ({
-              level: e.level === 2 ? 2 : 1,
-              role: ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'assistant',
-              text: e.text,
-            }))
+            .map((e) => {
+              const lv = Number(e.level);
+              const out = {
+                level: Number.isFinite(lv) ? Math.min(5, Math.max(1, Math.round(lv))) : 1,
+                role: ['user', 'assistant', 'tool'].includes(e.role) ? e.role : 'assistant',
+                text: e.text,
+              };
+              // M4b：v2 字段仅在原条目存在时才落键（legacy v1 条目只有 level/role/text，不凭空补字段）
+              if (typeof e.id === 'string' && e.id) out.id = e.id;
+              if (Array.isArray(e.refs)) out.refs = e.refs.filter((r) => typeof r === 'string' && r);
+              if (Number.isFinite(Number(e.hits))) out.hits = Math.max(0, Number(e.hits));
+              if (Number.isFinite(Number(e.emphasisCount))) out.emphasisCount = Math.max(0, Number(e.emphasisCount));
+              if (e.lastHitAt === null) out.lastHitAt = null;
+              else if (Number.isFinite(Number(e.lastHitAt))) out.lastHitAt = Number(e.lastHitAt);
+              if (Number.isFinite(Number(e.rawWeight))) out.rawWeight = Number(e.rawWeight);
+              if (Number.isFinite(Number(e.updatedAt))) out.updatedAt = Number(e.updatedAt);
+              return out;
+            })
         : [];
       c.memory = {
-        schema: 1,
+        schema: Number(raw && raw.schema) === 2 || entries.some((e) => Array.isArray(e.refs)) ? 2 : 1,
         folded: Number.isFinite(Number(raw && raw.folded)) ? Math.max(0, Number(raw.folded)) : 0,
         faded: Number.isFinite(Number(raw && raw.faded)) ? Math.max(0, Number(raw.faded)) : 0,
         entries,
@@ -1008,6 +1022,41 @@ class Orchestrator extends EventEmitter {
       this.writeAtomic(this.conductorMemoryFile(c.id), JSON.stringify(mem));
     } catch {
       /* ignore */
+    }
+  }
+
+  /**
+   * M4b：碎片被激活（memory-integration._activateByCues → memory-store.activate）后，
+   * 同步提升 refs 引用了该碎片的长期记忆条目权重：hits+1 / lastHitAt=now，
+   * 再复用 memory-store.consolidate 融合 refs（等级取引用碎片的最高 level、rawWeight 按 hits+linkStrength 重算）。
+   * 结果写回 memory.json；applyMemoryBudget 的归一化权重排序因此让这些条目更晚被降级/淘汰。
+   * 任何异常吞掉返回 []，不影响激活链路。
+   */
+  onFragmentsActivated(cid, fragmentIds) {
+    try {
+      const c = this.conductors && this.conductors.get(String(cid || ''));
+      const mem = c && c.memory;
+      const ids = new Set((Array.isArray(fragmentIds) ? fragmentIds : [fragmentIds]).filter(Boolean).map(String));
+      if (!c || !mem || !Array.isArray(mem.entries) || !ids.size) return [];
+      const now = Date.now();
+      const hit = [];
+      for (const e of mem.entries) {
+        const refs = Array.isArray(e && e.refs) ? e.refs : [];
+        if (!refs.some((r) => ids.has(String(r)))) continue;
+        e.hits = Math.max(0, Number(e.hits) || 0) + 1;
+        e.lastHitAt = now;
+        hit.push(e);
+      }
+      if (!hit.length) return [];
+      const it = this.memoryFor(c.id || cid);
+      const store = it && typeof it._store === 'function' ? it._store() : null;
+      if (store) mem.entries = store.consolidate(mem.entries, { now }).entries;
+      else for (const e of hit) e.rawWeight = memoryStore.rawWeight(e, now, {});
+      mem.updatedAt = now;
+      this.saveConductorMemory(c);
+      return hit;
+    } catch {
+      return [];
     }
   }
 

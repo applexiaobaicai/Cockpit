@@ -311,6 +311,14 @@ class MemoryIntegration {
         screened.map((h) => ({ fragmentId: h.fragmentId, cue: h.cue, reason: reason || 'cue' })),
         { cue: cue != null ? cue : (screened[0] && screened[0].cue) || null, turnId, reason: reason || 'cue' },
       ) || [];
+      // M4b：激活后回调（orchestrator 用它同步提升 refs 引用这些碎片的长期记忆条目权重）；失败不影响激活
+      if (activated.length && typeof this.opts.onActivated === 'function') {
+        try {
+          this.opts.onActivated(this.conductorId, activated.map((a) => a && a.fragmentId).filter(Boolean));
+        } catch (e) {
+          this._fail('onActivated', e);
+        }
+      }
       const block = store.buildActivationBlock(activated, { budgetChars: this._budgetChars() }) || '';
       return { block: String(block).slice(0, this._budgetChars()), activated };
     } catch (e) {
