@@ -359,6 +359,53 @@ function readFrag(conductorDir, fragId) {
   ok('真实用户新消息仍能激活并 +1（功能未改没）', !!userBlock && h3 - h2 === 1, `before=${h2} after=${h3}`);
   ok('该 activate 来自 turn 线索（turnId=turn:…）', String(actLinesOf(liveD.fragmentId).slice(-1)[0].turnId).startsWith('turn:'), String(actLinesOf(liveD.fragmentId).slice(-1)[0].turnId));
 
+  // ---------- 10. 端到端：折叠旧回合 → 回调命中 → buildModelContext 出现原约束/决策 ----------
+  console.log('\n=== 10. 端到端：折叠→回调→上下文出现原约束/决策 ===');
+  const cidFold = 'cond_fold_e2e';
+  const foldDir = path.join(tmpRoot, 'conductors', cidFold);
+  fs.mkdirSync(foldDir, { recursive: true });
+  const conductorFold = { id: cidFold, name: 'fold', messages: [], memory: { schema: 2, folded: 0, faded: 0, entries: [], updatedAt: 0 } };
+  orch.conductors.set(cidFold, conductorFold);
+  orch.memoryFor(cidFold).recordTask({ id: 'run_fold_1', project: projAlpha, title: '折叠端到端 v1', prompt: '目标：折叠端到端 v1\n只允许修改 comac-web 目录\n决策：保留旧接口兼容层' });
+  // 旧回合（含原约束）使整体模型视图超 32000 字符、最近一轮仍在预算内 → 旧回合被折叠进长期记忆
+  conductorFold.messages = [
+    { role: 'user', content: '旧回合约束：只允许修改 legacy-pay 目录，禁止改公共层' },
+    { role: 'assistant', content: '已确认旧回合约束。' + '乙'.repeat(8000) },
+    { role: 'user', content: '第二轮问题：继续推进' },
+    { role: 'assistant', content: '第二轮回答。' + '丙'.repeat(8000) },
+    { role: 'user', content: '当前回合：' + '甲'.repeat(34000) },
+  ];
+  const ctxFold = orch.buildModelContext(conductorFold, '');
+  const sysFold = String((ctxFold[0] && ctxFold[0].content) || '');
+  ok('折叠：旧回合被折进长期记忆（folded>0 且 entries 非空）', Number(conductorFold.memory.folded) > 0 && (conductorFold.memory.entries || []).length > 0, `folded=${conductorFold.memory.folded} entries=${(conductorFold.memory.entries || []).length}`);
+  ok('折叠：system 长期记忆段出现原约束文本（且不含碎片约束——后者只能来自回调激活块）', /长期记忆/.test(sysFold) && sysFold.includes('legacy-pay') && !sysFold.includes('只允许修改 comac-web 目录'));
+  ok('折叠：原约束已不在近景消息（确被折叠，非原文残留）', !JSON.stringify(ctxFold.slice(1)).includes('legacy-pay'));
+  // 真实回调链路：routeCallback → 回调激活块 → directTurn → buildModelContext → 发给模型的消息
+  const origGetSettings = llmMod.getSettings;
+  const origStreamChat = llmMod.streamChat;
+  let sentMsgs = null;
+  llmMod.getSettings = () => ({ provider: 'mock', model: 'mock' });
+  llmMod.streamChat = async (req) => { sentMsgs = req.messages; return { text: 'ok', toolCalls: [] }; };
+  const foldHitBefore = readFrag(foldDir, 'frag_run_fold_1').stats.hitCount;
+  try {
+    await orch.routeCallback(
+      { id: 'run_fold_1', project: projAlpha, title: '折叠端到端 v1', conductorId: cidFold, fragmentId: 'frag_run_fold_1', fragmentTaskId: 'run_fold_1', endedAt: Date.now() },
+      'conductor',
+      '[子Agent完成] run=run_fold_1｜标题=折叠端到端 v1｜状态=done\n结果摘要：\n折叠端到端 v1 已完成',
+      { kind: 'complete' },
+    );
+    if (conductorFold.chain) await conductorFold.chain.catch(() => {});
+  } finally {
+    llmMod.getSettings = origGetSettings;
+    llmMod.streamChat = origStreamChat;
+  }
+  const sentFlat = JSON.stringify(sentMsgs || []);
+  const actFoldMsg = (sentMsgs || []).find((m) => m && typeof m.content === 'string' && m.content.startsWith('[任务记忆激活]'));
+  ok('回调命中：目标碎片 hitCount 恰 +1', readFrag(foldDir, 'frag_run_fold_1').stats.hitCount - foldHitBefore === 1, `before=${foldHitBefore}`);
+  ok('端到端：发给模型的上下文出现原约束（只允许修改 comac-web 目录）', sentFlat.includes('只允许修改 comac-web 目录'));
+  ok('端到端：发给模型的上下文出现原决策（保留旧接口兼容层）', sentFlat.includes('保留旧接口兼容层'));
+  ok('端到端：折叠的原约束也在请求内，且激活块 ≤6000 字符语义不变', sentFlat.includes('legacy-pay') && !!actFoldMsg && actFoldMsg.content.length <= 6000, actFoldMsg ? `actLen=${actFoldMsg.content.length}` : 'no-activation-block');
+
   console.log(`\n全部通过：${pass} 项断言 PASS，退出码 0`);
   cleanupTmp();
   process.exit(0);
