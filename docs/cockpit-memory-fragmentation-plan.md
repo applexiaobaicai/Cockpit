@@ -390,11 +390,11 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 已实现：`electron/lib/orchestrator.js`（`applyMemoryBudget:1127` 归一化权重排序、`loadConductorMemory:981` v2 字段白名单 `id/refs/hits/emphasisCount/lastHitAt/rawWeight/updatedAt`（legacy v1 不凭空补字段、`refs` 缺省按 `[]` 处理）、`onFragmentsActivated:1039` 激活提权、`runTurnEndMemory:1075` 回合结束/退出前衰减与 consolidation（回合结束 `directTurn` finally `:2265` + 退出前 `shutdown:4049`；`decayAndNormalize:880` + `consolidate:960`，`MEMORY_DECAY_WINDOW_MS:61` + `decayedAt:1014` 时间窗幂等，复用 `applyMemoryBudget`/`saveConductorMemory` 落盘））、`electron/lib/memory-integration.js`（`onActivated:315-321` 激活后回调）、`electron/lib/memory-store.js`（`activate:746`、`consolidate:960` 复用；`evictByBudget:911` 仍为纯函数能力，长期记忆预算由 `applyMemoryBudget` 执行）；测试：`scripts/selftest-memory-m4.js`（M4a 归一化权重淘汰）、`scripts/selftest-memory-m4b.js`（refs 关联 + 激活提权 + memory.json v2 读写回归）、`scripts/selftest-memory-m4c.js`（回合结束衰减 + 幂等 + consolidation + evictByBudget）。
 
 ### M5 缓存、观测与 UI（P3）
-- [ ] FragmentStore L2 LRU + hit 计数写回合并 + flush 策略。
-- [ ] 激活块/系统记忆文本小缓存；索引内存化。
+- [x] FragmentStore L2 LRU + hit 计数写回合并 + flush 策略。（已实现：M5c-1 `b768728`，`electron/lib/memory-store.js` L2 LRU（`lruSize:64`）、`_markHitDirty` 200ms debounce 写回合并、`flush()`；回归 `scripts/selftest-memory-m5c.js`）
+- [x] 激活块/系统记忆文本小缓存；索引内存化。（已实现：M5c-2a `3081930` 索引内存化 `_loaded` 短路 + `loadCount`/`revision`，M5c-2b `d12d2ac` 激活块/`recall()` 文本块/备忘录小缓存（key 含 store.revision），`electron/lib/memory-integration.js`、`electron/lib/orchestrator.js` `renderMemorySection:1202`；回归 `scripts/selftest-memory-m5c.js`）
 - [x] 调试 IPC：`orchestrator:memoryDebug(conductorId)` 返回碎片列表、等级、归一化权重、命中次数、最近激活。
 - [x] 可选 UI 面板（OrchestratorConsole）：碎片/记忆命中查看（折叠入口）。
-- [ ] 性能与体积基准测试。
+- [x] 性能与体积基准测试。（已实现：`scripts/selftest-memory-bench.js`——索引加载/`rebuildIndex()` + heapUsed 差、`index.json`/`fragments/*.json`/`memory.json`/`hits.jsonl` 体积与字节/碎片均值、`taskActivation`/`recall()`/`renderMemorySection` 冷热对比；未覆盖：真实 Electron 进程端到端与 UI 渲染耗时）
 
 ### 上线与回滚
 - 特性开关：`MEMORY_FRAGMENTS_ENABLED`（默认 true；关闭后走现有 fold 逻辑）。
