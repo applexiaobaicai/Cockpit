@@ -192,6 +192,18 @@ class MemoryIntegration {
     }
   }
 
+  /** M5c-1：落掉本工作 store 里待合并的 hit 计数写回（幂等、不抛；异常记 memory-error.log） */
+  flush() {
+    try {
+      const s = this.store;
+      if (!s || typeof s.flush !== 'function') return { flushed: 0 };
+      return s.flush();
+    } catch (e) {
+      this._fail('flush', e);
+      return { flushed: 0 };
+    }
+  }
+
   _cacheGet(key) {
     if (!this.blocks.has(key)) return '';
     const v = this.blocks.get(key);
@@ -516,12 +528,28 @@ class MemoryManager {
     while (this.byConductor.size > STORE_CACHE_MAX) {
       const first = this.byConductor.keys().next();
       if (first.done) break;
+      const evicted = this.byConductor.get(first.value);
+      // M5c-1：淘汰前先落掉待合并的 hit 计数写回，避免随实例丢弃
+      try { if (evicted && typeof evicted.flush === 'function') evicted.flush(); } catch { /* ignore */ }
       this.byConductor.delete(first.value);
     }
     return it;
   }
 
+  /** M5c-1：对所有已缓存的工作落掉待合并写回（回合结束/退出前可全量调用） */
+  flushAll() {
+    let flushed = 0;
+    for (const it of this.byConductor.values()) {
+      try {
+        const r = it && typeof it.flush === 'function' ? it.flush() : null;
+        if (r && Number.isFinite(Number(r.flushed))) flushed += Number(r.flushed);
+      } catch { /* ignore */ }
+    }
+    return { flushed };
+  }
+
   reset() {
+    this.flushAll(); // M5c-1：清空前先落盘
     this.byConductor.clear();
   }
 }

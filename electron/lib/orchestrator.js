@@ -632,6 +632,17 @@ class Orchestrator extends EventEmitter {
     }
   }
 
+  // M5c-1：落掉某工作待合并的 hit 计数写回（回合结束/退出前调用；幂等、异常吞掉不阻塞）
+  flushConductorMemory(c) {
+    try {
+      const it = this.memoryFor(c && c.id);
+      if (it && typeof it.flush === 'function') return it.flush();
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
   // 记忆调试（M5b）：只读观测本工作自己的碎片列表/等级/归一化权重/命中次数/最近激活。
   // 隔离：只按 conductorId 取本工作的 store，不接受外部传入状态；任何异常降级为 { ok:false }，不抛。
   // 保守只读：memory/fragments 目录不存在（该工作从未写过记忆）时不创建任何文件，直接返回空结果。
@@ -2284,6 +2295,12 @@ class Orchestrator extends EventEmitter {
       // M4c：回合结束衰减 + 长期记忆 consolidation（结果复用 saveConductorMemory 落盘）
       try {
         this.runTurnEndMemory(conductor);
+      } catch {
+        /* ignore */
+      }
+      // M5c-1：回合结束强制 flush 待合并的 hit 计数写回（文档 §6「回合结束/退出前强制 flush」）
+      try {
+        this.flushConductorMemory(conductor);
       } catch {
         /* ignore */
       }
@@ -4068,6 +4085,12 @@ class Orchestrator extends EventEmitter {
     // M4c：退出前对各工作执行一次回合结束收尾（衰减 + consolidation；仍受衰减时间窗约束，幂等）
     try {
       for (const c of this.conductors.values()) this.runTurnEndMemory(c);
+    } catch {
+      /* ignore */
+    }
+    // M5c-1：退出前强制 flush 所有已缓存工作待合并的 hit 计数写回（幂等，不落新文件）
+    try {
+      if (this.memory && typeof this.memory.flushAll === 'function') this.memory.flushAll();
     } catch {
       /* ignore */
     }

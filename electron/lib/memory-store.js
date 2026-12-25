@@ -310,6 +310,15 @@ class MemoryStore {
     this.corruptCount = 0;
     this.hitsLines = 0;
     this._lastTurn = { turnId: null, ids: new Set() };
+    // M5c-1：hit 计数写回合并（文档 §6 L3：普通 hit 计数 200ms debounce 合并；LRU 上限 opts.lruSize=64）
+    this.dirty = new Map();       // id -> 碎片对象（待写回队列，按最近写入排序）
+    this._flushTimer = null;
+    this.diskStamps = new Map();  // id -> `${mtimeMs}:${size}`（写回前比对，防覆盖外部改动）
+    this.revision = 0;            // 状态修订号：每次落盘/入队 +1（供上层缓存失效）
+    this.flushCount = 0;          // flush 批次数
+    this.flushedIds = 0;          // 累计写回的碎片数
+    this.flushSkipped = 0;        // 因磁盘被外部改动而放弃覆盖的碎片数
+    this.flushErrors = 0;         // 写回失败次数
     this._loaded = false;
   }
 
@@ -324,6 +333,7 @@ class MemoryStore {
 
   /** 加载：扫描 fragments/（跳过损坏并计数）→ 读 index.json，损坏/缺失/失配则 rebuildIndex() */
   load() {
+    try { this.flush(); } catch { /* 写回失败不阻塞加载 */ } // M5c-1：先落掉待合并的 hit 计数再全量重载
     this.fragments = new Map();
     this.corruptCount = 0;
     this.hitsLines = this._countHitsLines();
@@ -337,6 +347,7 @@ class MemoryStore {
         if (frag.conductorId !== this.conductorId) { this.corruptCount += 1; continue; } // 隔离：跨工作碎片拒绝加载
         frag.stats = Object.assign({ createdAt: Date.now(), updatedAt: Date.now(), hitCount: 0, lastHitAt: null, level: 1, rawWeight: 1, status: 'active' }, frag.stats || {});
         this.fragments.set(frag.id, frag);
+        this.diskStamps.set(frag.id, this._stampOf(file)); // M5c-1：记录读入时的磁盘指纹
       } catch { this.corruptCount += 1; }
     }
     let idx = null;
@@ -419,8 +430,90 @@ class MemoryStore {
   _fragmentFile(id) { return path.join(this.fragmentsDir, `${id}.json`); }
 
   _persistFragment(frag) {
-    atomicWrite(this._fragmentFile(frag.id), JSON.stringify(frag, null, 2));
+    const file = this._fragmentFile(frag.id);
+    atomicWrite(file, JSON.stringify(frag, null, 2));
+    this.dirty.delete(frag.id); // 已落盘 → 移出待写回队列
+    this.diskStamps.set(frag.id, this._stampOf(file));
+    this.revision += 1;
     return frag;
+  }
+
+  // ---- M5c-1：hit 计数写回合并（debounce）+ flush 策略 ----
+
+  _stampOf(file) {
+    try {
+      const st = fs.statSync(file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch { return ''; }
+  }
+
+  /** 标记碎片 stats 待写回：同一碎片多次普通 hit 合并为一次写盘（超过 lruSize 立即写最旧 1 条） */
+  _markHitDirty(frag) {
+    this.dirty.delete(frag.id);
+    this.dirty.set(frag.id, frag);
+    this.revision += 1;
+    if (this.dirty.size > this.opts.lruSize) this._flushDirty(1);
+    this._scheduleFlush();
+    return frag;
+  }
+
+  _scheduleFlush() {
+    if (this._flushTimer) return;
+    const ms = Math.max(0, num(this.opts.hitDebounceMs, 200));
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      try { this._flushDirty(); } catch { /* 写回失败不抛 */ }
+    }, ms);
+    if (this._flushTimer && typeof this._flushTimer.unref === 'function') this._flushTimer.unref();
+  }
+
+  _cancelFlush() {
+    if (!this._flushTimer) return;
+    try { clearTimeout(this._flushTimer); } catch { /* ignore */ }
+    this._flushTimer = null;
+  }
+
+  /**
+   * 立即写回全部待合并的 hit 计数（幂等、不抛错）。
+   * - 磁盘指纹与入队时不一致（被外部改动/删除）→ 放弃覆盖并计数（flushSkipped），不读脏数据；
+   * - 写盘失败 → 保留在 dirty 下次再试，flushErrors++，绝不抛。
+   * 返回 { flushed, skipped, errors, ok }
+   */
+  flush() {
+    try {
+      this._cancelFlush();
+      return this._flushDirty();
+    } catch {
+      this.flushErrors += 1;
+      return { flushed: 0, skipped: 0, errors: this.flushErrors, ok: false };
+    }
+  }
+
+  _flushDirty(limit) {
+    const ids = Array.from(this.dirty.keys());
+    const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : ids.length;
+    let flushed = 0; let skipped = 0; let failed = 0;
+    for (const id of ids.slice(0, max)) {
+      const frag = this.dirty.get(id);
+      if (!frag) { this.dirty.delete(id); continue; }
+      const written = this.diskStamps.get(id);
+      if (written != null && this._stampOf(this._fragmentFile(id)) !== written) {
+        this.dirty.delete(id);
+        this.flushSkipped += 1;
+        skipped += 1;
+        continue;
+      }
+      try {
+        this._persistFragment(frag);
+        flushed += 1;
+      } catch {
+        this.flushErrors += 1;
+        failed += 1;
+        break; // 保留 dirty，下次 flush 再试
+      }
+    }
+    if (flushed) { this.flushCount += 1; this.flushedIds += flushed; }
+    return { flushed, skipped, errors: this.flushErrors, ok: failed === 0 };
   }
 
   _touchLru(id) {
@@ -755,6 +848,7 @@ class MemoryStore {
     if (turnId && this._lastTurn.turnId !== turnId) this._lastTurn = { turnId, ids: new Set() };
     const out = [];
     const touched = [];
+    let structural = false; // M5c-1：是否发生升级/复活（需立即落盘）
     for (const item of list) {
       const frag = this._findFragment(item.ref);
       if (!frag) continue;
@@ -762,12 +856,20 @@ class MemoryStore {
       const dup = turnId && this._lastTurn.turnId === turnId && this._lastTurn.ids.has(key);
       if (!dup) {
         if (turnId) this._lastTurn.ids.add(key);
+        const wasLevel = frag.stats.level;
+        const wasStatus = frag.stats.status;
         frag.stats.hitCount = num(frag.stats.hitCount, 0) + 1;
         frag.stats.lastHitAt = now;
         frag.stats.updatedAt = now;
         if (frag.stats.status === 'dormant' || frag.stats.status === 'archived') frag.stats.status = 'active';
         this._recomputeLevel(frag, now);
-        this._persistFragment(frag);
+        // M5c-1：升级/复活立即落盘（文档 §6）；普通 hit 计数走 200ms debounce 合并写回
+        if (frag.stats.level !== wasLevel || frag.stats.status !== wasStatus) {
+          this._persistFragment(frag);
+          structural = true;
+        } else {
+          this._markHitDirty(frag);
+        }
         this._touchLru(frag.id);
         this._appendHit({ type: 'activate', fragmentId: frag.id, taskId: frag.taskId, cue: o.cue != null ? o.cue : (item.meta.cue != null ? item.meta.cue : null), turnId, reason: o.reason || item.meta.reason || 'manual', hitCount: frag.stats.hitCount, level: frag.stats.level, rawWeight: frag.stats.rawWeight, deduped: false });
         touched.push(frag);
@@ -790,6 +892,8 @@ class MemoryStore {
       }
       for (const f of touched) { this._recomputeLevel(f, now); this._persistFragment(f); }
     }
+    // M5c-1：出现升级/复活时把积压的普通 hit 计数一并合并落盘（文档 §6「升级/回调命中立即落盘」）
+    if (structural) this.flush();
     return out;
   }
 
@@ -1008,6 +1112,13 @@ class MemoryStore {
       totalHits,
       index: { byTaskId: count(idx.byTaskId), byParent: count(idx.byParent), byProject: count(idx.byProject), byKeyword: count(idx.byKeyword), byEntity: count(idx.byEntity) },
       lru: this.lru.slice(),
+      // M5c-1：写回合并/flush 观测（additive）
+      dirty: this.dirty.size,
+      flushes: this.flushCount,
+      flushedIds: this.flushedIds,
+      flushSkipped: this.flushSkipped,
+      flushErrors: this.flushErrors,
+      revision: this.revision,
     };
   }
 
