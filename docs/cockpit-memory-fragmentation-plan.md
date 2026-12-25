@@ -357,19 +357,19 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 ## 9. 实施阶段与任务清单
 
 ### M1 存储与碎片基础（P1）
-- [ ] 新建 `electron/lib/memory-store.js`：目录初始化、schema、原子写、索引、重建。
-- [ ] 纯函数：等级、权重、衰减、归一化、评分。
-- [ ] `dispatch` 创建碎片（含父碎片/上下文快照/关键词/实体）。
-- [ ] `onRunFinished` 结果回写碎片。
-- [ ] `memory.json` v1→v2 迁移与加载。
-- [ ] 单元测试 + 重启恢复测试。
+- [x] 新建 `electron/lib/memory-store.js`：目录初始化、schema、原子写、索引、重建。（已实现：`20ef5b7`，`electron/lib/memory-store.js` `init:328` 目录初始化、`SCHEMA:36`、`atomicWrite:176`（tmp→renameSync）、`rebuildIndex:389`、`persistIndex:410`、`INDEX_KEYS:68` 五种索引；回归 `scripts/selftest-memory-store.js`）
+- [x] 纯函数：等级、权重、衰减、归一化、评分。（已实现：`20ef5b7`，`electron/lib/memory-store.js` `levelFactor`/`halfLife:39-41`、`recencyDecay:91`、`rawWeight:116`、`normalizeWeights:147`、`cueMatchScore:270`；回归 `scripts/selftest-memory-store.js` §1/§9）
+- [x] `dispatch` 创建碎片（含父碎片/上下文快照/关键词/实体）。（已实现：`b947590`，`electron/lib/orchestrator.js:2759-2764 dispatch` → `electron/lib/memory-integration.js:241 recordTask` → `electron/lib/memory-store.js:542 createTaskFragment`（`extractKeywords:555`、`extractEntities:556`、`extractFacts:558`、parent link `:560`）；上下文快照默认取 `prompt.slice(0,400)` 或传入 `contextSlice.summary:572`；回归 `scripts/selftest-memory-integration.js` §5、`scripts/selftest-memory-store.js` §2）
+- [x] `onRunFinished` 结果回写碎片。（已实现：`b947590`，`electron/lib/orchestrator.js:3275-3279 onRunFinished` → `electron/lib/memory-integration.js:273 recordRunResult` → `electron/lib/memory-store.js:622 updateFragmentResult`（done/error/aborted 各自占位）；回归 `scripts/selftest-memory-integration.js` §5、`scripts/selftest-memory-store.js` §3）
+- [x] `memory.json` v1→v2 迁移与加载。（已实现：`ce972ab`，`electron/lib/orchestrator.js:1013 loadConductorMemory` 兼容读取（v2 字段白名单 `:1022-1033`：id/refs/hits/emphasisCount/lastHitAt/rawWeight/updatedAt，legacy v1 条目只保留 level/role/text、不凭空补键）、`:1040` 按条目是否带 `refs` 判定 `schema`（懒升级）、`:1053 saveConductorMemory` 原子写；回归 `scripts/selftest-memory-m4b.js` §1）
+- [x] 单元测试 + 重启恢复测试。（已实现：`20ef5b7`，恢复路径 `electron/lib/memory-store.js:328 init()/341 load()` 从 `index.json`+`fragments/*.json` 重建；回归 `scripts/selftest-memory-store.js` §2（`:119` 新实例读回、`:174` 由 fragments 复原索引、`:242-243` 重启后 hitCount/level/lastHitAt/rawWeight 完整恢复，共 135 项 PASS））
 
 ### M2 回调激活闭环（P1）
-- [ ] `routeCallback` 命中碎片并产生 activation。
-- [ ] `sendToConductor`/`directTurn` 传递回合级 activations。
-- [ ] `buildModelContext` 注入激活记忆块（≤6K、最多 3 碎片）。
-- [ ] `wakeTaskWithCallback` 注入原任务碎片上下文。
-- [ ] 端到端测试：折叠→回调→上下文出现原约束/决策。
+- [x] `routeCallback` 命中碎片并产生 activation。（已实现：`b947590`，`electron/lib/orchestrator.js:3315 routeCallback` → `:3347-3356 memory-integration.js:371 callbackActivation` → `memory-store.js:849 activate`，`:3359 sendToConductor({activationBlock, activatedIds})`；回归 `scripts/selftest-memory-integration.js` §9、`scripts/selftest-memory-m4b.js:178`）
+- [x] `sendToConductor`/`directTurn` 传递回合级 activations。（已实现：`b947590`，`electron/lib/orchestrator.js:1991-1994 sendToConductor` 取 `activationBlock`/`activatedIds` 传 `directTurn:2000`，`:2050-2056 turnActivation` 合并并 `excludeIds: alreadyActivated` 去重，`:2093` 送 `buildModelContext`；回归 `scripts/selftest-memory-integration.js` §8/§9、`scripts/selftest-memory-m3b.js` §3）
+- [x] `buildModelContext` 注入激活记忆块（≤6K、最多 3 碎片）。（已实现：`b947590`，限额常量 `electron/lib/memory-integration.js:24 ACTIVATION_BUDGET_CHARS=6000`、`:25 MAX_ACTIVATED_FRAGMENTS=3`（与 `memory-store.js` `DEFAULT_OPTS` `budgetChars:6000`/`maxActivations:3`/`topK:3` 一致）；`memory-store.js:948-985 buildActivationBlock` 硬截断；`orchestrator.js:1331-1341` 插在最新 user 消息之前、不写回 messages.json；回归 `scripts/selftest-memory-integration.js` §3/§8、`scripts/selftest-memory-store.js` §11）
+- [x] `wakeTaskWithCallback` 注入原任务碎片上下文。（已实现：`b947590`，`electron/lib/orchestrator.js:3626 wakeTaskWithCallback` → `:3643-3651 dispatch({source:'callback', parentId: targetRun.id})` → `:2761-2767 isResumeRun → recordTask({resumeFromTaskId}) → taskActivation({reason:'wake', includeOwnFragment:true})` 拼进 `execPrompt:2772-2775`；回归 `scripts/selftest-memory-integration.js:229-243`（同分支：不新建碎片、注入原任务碎片激活块），注：`wakeTaskWithCallback` 函数本身为间接覆盖）
+- [x] 端到端测试：折叠→回调→上下文出现原约束/决策。（已实现：`b947590`，`electron/lib/orchestrator.js:1273-1275` 折叠旧回合进 `memory.entries`/`folded`、`electron/lib/memory-integration.js:371 callbackActivation` 回调命中激活、`electron/lib/orchestrator.js:1331-1341` 激活块插在最新 user 消息之前（`:1339` 截到 `ACTIVATION_BUDGET_CHARS=6000`）；回归 `scripts/selftest-memory-integration.js` §10（`:363` 用例、折叠断言 `:380-382`、回调 hitCount 恰 +1 `:404`、请求内出现原约束/原决策 `:405-407`，71→78 项））
 
 ### M3 检索、命中模型与工具（P2）
 - [x] 用户消息线索抽取 + Top-K 检索激活。
