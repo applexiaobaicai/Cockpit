@@ -233,6 +233,7 @@ function runBash(args, ctx) {
         cwd,
         env: { ...process.env, PWD: cwd },
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true, // W4-2（M26）：独立进程组：中止时 process.kill(-pid) 连带杀孙进程
       });
     } catch (e) {
       resolve({ error: String((e && e.message) || e) });
@@ -271,19 +272,21 @@ function runBash(args, ctx) {
       if (signal) signal.removeEventListener('abort', onAbort);
       resolve(payload);
     };
-    const killChild = () => {
+    // W4-2（M26）：杀整个进程组（含孙进程），失败时回退到只杀子进程
+    const killGroup = (sig) => {
       try {
-        child.kill('SIGTERM');
+        process.kill(-child.pid, sig);
       } catch {
-        /* ignore */
-      }
-      killTimer = setTimeout(() => {
         try {
-          child.kill('SIGKILL');
+          child.kill(sig);
         } catch {
           /* ignore */
         }
-      }, 1000);
+      }
+    };
+    const killChild = () => {
+      killGroup('SIGTERM');
+      killTimer = setTimeout(() => killGroup('SIGKILL'), 1000);
       if (killTimer.unref) killTimer.unref();
     };
     const onAbort = () => killChild();
