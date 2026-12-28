@@ -1,0 +1,34 @@
+/* Token 吞吐量面板（插件 token-throughput）专属样式 */
+.tput-panel { display: flex; flex-direction: column; gap: 12px; }
+.tput-win-switch { display: flex; gap: 4px; align-items: center; }
+.tput-big { font-size: 30px; line-height: 1.15; }
+.tput-unit { font-size: 12px; font-weight: 500; color: var(--text2); }
+.tput-win-vals { font-size: 16px; }
+.tput-chart { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 10px 12px; }
+.tput-spark { width: 100%; height: 120px; display: block; }
+.tput-spark-axis { stroke: var(--border); stroke-width: 1; }
+.tput-spark-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tput-spark-area { fill: rgba(79, 140, 255, .16); stroke: none; }
+.tput-axis-labels { display: flex; justify-content: space-between; font-size: 10.5px; }
+.tput-table-wrap { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); overflow: auto; }
+.tput-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tput-table th { text-align: left; font-weight: 600; color: var(--text2); font-size: 11px; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.tput-table td { padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tput-table tr:last-child td { border-bottom: none; }
+.tput-table .num { text-align: right; white-space: nowrap; }
+.tput-title { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tput-pill { display: inline-block; padding: 1px 7px; border-radius: 8px; font-size: 10.5px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); white-space: nowrap; }
+.tput-pill.running { color: var(--accent); border-color: var(--accent); }
+
+/* 主 Agent 头部轻量指标（宿主 OrchestratorConsole 挂载点 orchestratorHeader 注入的组件） */
+.tput-header-metric { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); color: var(--text2); font-size: 11px; white-space: nowrap; flex: none; }
+.tput-header-metric.on { color: var(--text); border-color: var(--accent); }
+
+/* 面板内标题行（原宿主 .sched-head/.sched-title 排版类的独立副本，避免跨插件依赖） */
+.tput-head, .tput-runs-head { display: flex; align-items: center; gap: 8px; }
+.tput-sec-title { font-size: 15px; font-weight: 700; }
+
+/* 指标卡片（原 .usage-cards/.usage-card/.usage-card-val 的独立副本，避免跨插件依赖） */
+.tput-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.tput-card { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.tput-card-val { font-size: 20px; font-weight: 700; color: var(--text); font-family: 'SF Mono', Menlo, monospace; }

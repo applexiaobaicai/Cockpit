@@ -1,0 +1,12 @@
+{
+  "id": "memory-path",
+  "name": "记忆路径可视化",
+  "version": "1.0.0",
+  "description": "只读查看记忆调度路径：静态调度流程图 / 会话调用链（哪些轮次激活了哪些碎片）/ 单碎片时间线（创建→命中→升级→折叠）。数据全部来自只读读盘（hits.jsonl / fragments / messages.json），不写任何文件。",
+  "main": "main.js",
+  "enabledByDefault": true,
+  "panel": {
+    "component": "memory-path",
+    "title": "记忆路径可视化"
+  }
+}

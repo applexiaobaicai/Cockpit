@@ -1,0 +1,40 @@
+/* 定时任务面板（插件 scheduler）专属样式 */
+.sched { display: flex; flex-direction: column; gap: 12px; }
+.sched-head, .sched-runs-head { display: flex; align-items: center; gap: 8px; }
+.sched-title { font-size: 15px; font-weight: 700; }
+.sched-jobs { display: flex; flex-direction: column; gap: 10px; }
+.sched-job { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 10px 12px; }
+.sched-job.running { border-color: var(--accent); }
+.sched-job-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sched-job-name { font-size: 13px; font-weight: 600; }
+.sched-job-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 9px; }
+.sched-ctl { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
+.sched-ctl input[type='number'] { width: 72px; padding: 3px 6px; }
+.sched-ctl select { padding: 3px 6px; font-size: 11.5px; }
+.sched-check input { margin: 0; }
+.sched-targets { margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; }
+.sched-targets-label { flex: none; font-size: 11px; color: var(--text2); padding-top: 2px; }
+.sched-target-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.sched-chip { font-size: 10px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); }
+.sched-prompt-edit { margin-top: 8px; }
+.sched-prompt-edit textarea { width: 100%; min-height: 54px; resize: vertical; }
+.sched-job-meta { font-size: 10.5px; margin-top: 7px; }
+.sched-add { padding: 12px; }
+.sched-add textarea { width: 100%; min-height: 60px; resize: vertical; }
+.sched-runs { display: flex; flex-direction: column; gap: 8px; }
+.sched-run { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 9px 11px; }
+.sched-run.status-running { border-color: var(--accent); }
+.sched-run.status-error { border-color: rgba(239, 68, 68, .5); }
+.sched-run-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11.5px; }
+.sched-run-job { font-weight: 600; }
+.sched-run-id { font-size: 10px; color: var(--text2); opacity: .8; }
+.sched-run-summary { font-size: 12px; margin-top: 5px; line-height: 1.5; }
+.sched-run-details { margin-top: 6px; }
+.sched-run-details summary { font-size: 11px; color: var(--text2); cursor: pointer; }
+.sched-detail { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--bg3); border: 1px solid var(--border); }
+.sched-detail-main { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11px; }
+.sched-detail-pre { margin: 5px 0 0; font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--text2); background: rgba(0, 0, 0, .18); padding: 5px 7px; border-radius: 6px; max-height: 120px; overflow: auto; }
+.sched .pill.ok { color: var(--green); border-color: var(--green); }
+.sched .pill.bad { color: var(--red); border-color: var(--red); }
+.sched .pill.warn { color: var(--yellow, #d9a84c); border-color: var(--yellow, #d9a84c); }
+.sched .pill.run { color: var(--accent); border-color: var(--accent); }

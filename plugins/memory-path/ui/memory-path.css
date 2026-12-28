@@ -1,0 +1,5 @@
+/* 记忆路径可视化面板（插件 memory-path）专属样式（原宿主 .sched* 通用排版类在本插件内的独立副本，避免跨插件依赖） */
+.mp-root { display: flex; flex-direction: column; gap: 12px; }
+.mp-head { display: flex; align-items: center; gap: 8px; }
+.mp-title { font-size: 15px; font-weight: 700; }
+.mp-ctl { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text2); }
