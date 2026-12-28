@@ -4382,7 +4382,8 @@ function estimateTokensFromMessages(messages, resp) {
   return { input, output, reasoning, cacheRead: 0, cacheWrite: 0, total: input + output + reasoning };
 }
 
-function cliArgs(tool, prompt) {  switch (tool) {
+function cliArgs(tool, prompt) {
+  switch (tool) {
     case 'claude':
       return ['-p', prompt];
     case 'codex':
