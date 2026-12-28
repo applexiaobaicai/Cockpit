@@ -17,6 +17,7 @@ const agentTools = require('./agent-tools');
 const tools = require('./tools');
 const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
+const { swallow } = require('./log-swallow');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -2037,7 +2038,7 @@ class Orchestrator extends EventEmitter {
     const preActivatedIn = opts && Array.isArray(opts.activatedIds) ? opts.activatedIds.map(String) : [];
     conductor.chain = (conductor.chain || Promise.resolve())
       .then(() => this.directTurn(conductor, msg, runId, emit, rawAttachments, turnActivationIn, preActivatedIn))
-      .catch(() => {});
+      .catch((e) => swallow('conductor.chain', e));
     return { ok: true, conductorId: cid, runId };
   }
 
