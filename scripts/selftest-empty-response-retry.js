@@ -25,11 +25,10 @@ function cleanupTmp() {
     /* ignore */
   }
 }
-let pass = 0;
+const { ok: harnessOk, summary } = require('./_harness');
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
-  pass += 1;
-  console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`);
+  harnessOk(name, cond, extra);
 }
 
 (async () => {
@@ -253,7 +252,8 @@ function ok(name, cond, extra) {
 
   llmMod.getSettings = realGetSettings;
   llmMod.streamChat = realStreamChat;
-  console.log(`\n全部通过：${pass} 项断言`);
+  console.log('\n全部通过：');
+  summary();
 })()
   .then(() => {
     cleanupTmp();
