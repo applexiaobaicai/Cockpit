@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const store = require('./store');
+const { readJSON } = require('./fsutil');
 
 /**
  * 直连模型客户端（OpenAI 兼容 Chat Completions + 流式）。
@@ -19,14 +20,6 @@ function openCodeConfigPath() {
     if (fs.existsSync(p)) return p;
   }
   return null;
-}
-
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
 }
 
 function parseJsonLoose(text) {
@@ -114,7 +107,7 @@ function loadOpenCodeModelCatalog() {
     path.join(os.homedir(), '.cache/opencode/models.json'),
     path.join(os.homedir(), '.local/share/opencode/cache/models.json'),
   ]) {
-    const d = readJson(p);
+    const d = readJSON(p);
     if (d && typeof d === 'object') return d;
   }
   return {};
@@ -123,14 +116,14 @@ function loadOpenCodeModelCatalog() {
 /** 读取 opencode 登录凭据：auth.json 优先，account.json 兜底 */
 function loadOpenCodeAuth() {
   const out = {};
-  const auth = readJson(path.join(os.homedir(), '.local/share/opencode/auth.json')) || readJson(path.join(os.homedir(), '.config/opencode/auth.json'));
+  const auth = readJSON(path.join(os.homedir(), '.local/share/opencode/auth.json')) || readJSON(path.join(os.homedir(), '.config/opencode/auth.json'));
   if (auth && typeof auth === 'object') {
     for (const [id, v] of Object.entries(auth)) {
       const key = v && (typeof v.key === 'string' ? v.key : v.credential && v.credential.key);
       if (key) out[id] = key;
     }
   }
-  const account = readJson(path.join(os.homedir(), '.local/share/opencode/account.json'));
+  const account = readJSON(path.join(os.homedir(), '.local/share/opencode/account.json'));
   if (account && account.accounts && account.active && typeof account.active === 'object') {
     for (const [id, accountId] of Object.entries(account.active)) {
       if (out[id]) continue;

@@ -1,13 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-
-function readJSON(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+const { readJSON } = require('./fsutil');
 
 function exists(p) {
   try {
@@ -294,6 +287,11 @@ function writeServerEnv(frontendDir, envName) {
   return true;
 }
 
+/** JS 源码单引号字符串字面量转义（写 local.mjs 用）：反斜杠转义单引号 */
+function jsStringLiteral(value) {
+  return `'${String(value).replace(/'/g, "\\'")}'`;
+}
+
 function writeFrontendEnvField(frontendDir, envName, key, value) {
   const { local } = frontendConfigPaths(frontendDir);
   const text = readText(local);
@@ -304,7 +302,7 @@ function writeFrontendEnvField(frontendDir, envName, key, value) {
   if (!envObj) throw new Error('未找到环境 ' + envName);
   const re = new RegExp('(\\b' + key + '\\s*:\\s*)([\'"`])([^\'"`]*)\\2');
   if (!re.test(envObj)) throw new Error('未找到字段 ' + key);
-  const rawValue = typeof value === 'boolean' ? String(value) : `'${String(value).replace(/'/g, "\\'")}'`;
+  const rawValue = typeof value === 'boolean' ? String(value) : jsStringLiteral(value);
   const replaced = envObj.replace(re, () => `${key}: ${rawValue}`);
   const newText = text.replace(fullObj, fullObj.replace(envObj, replaced));
   const backup = local + '.devdeck.bak';
@@ -388,6 +386,11 @@ function readBackendProfile(backendDir, fileName) {
   return { file, values };
 }
 
+/** YAML 单引号标量转义（写 application-*.yml 用）：单引号翻倍 */
+function yamlSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
 function writeBackendField(backendDir, fileName, key, value) {
   const res = backendResources(backendDir);
   const file = path.join(res, fileName);
@@ -402,7 +405,7 @@ function writeBackendField(backendDir, fileName, key, value) {
       const indent = m[1];
       const isBool = /^(true|false)$/i.test(String(value));
       const isNum = /^-?\d+$/.test(String(value));
-      const v = isBool || isNum ? String(value) : `'${String(value).replace(/'/g, "''")}'`;
+      const v = isBool || isNum ? String(value) : yamlSingleQuote(value);
       lines[i] = `${indent}${keyTail}: ${v}`;
       replaced = true;
       break;

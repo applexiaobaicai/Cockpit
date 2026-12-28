@@ -3,16 +3,13 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const tools = require('./tools');
+const { sqlQuote } = require('./sql');
 
 const SECRET_RE = /(?:api[_-]?key|secret[_-]?key|access[_-]?token|password|passwd|credential|authorization:\s*bearer|BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY|AKIA[0-9A-Z]{16}|xox[baprs]-)/i;
 
 function normPath(p) {
   if (!p) return '';
   return path.resolve(String(p)).replace(/\/+$/, '') || '/';
-}
-
-function sqlQuote(s) {
-  return "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'";
 }
 
 function looksSecret(text) {
