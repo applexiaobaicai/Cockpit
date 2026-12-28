@@ -4102,7 +4102,12 @@ class Orchestrator extends EventEmitter {
     const port = await this.freePort(5272);
     const base = `http://127.0.0.1:${port}`;
     const srv = http.createServer((req, res) => this.onBusRequest(req, res));
-    srv.on('error', () => {});
+    // W4-3（M24）：listen 失败不再静默吞掉
+    srv.on('error', (e) => {
+      const msg = String((e && e.message) || e);
+      console.error('[bus] listen 失败：', msg);
+      this.emit('bus-error', { port, error: msg });
+    });
     srv.listen(port, '127.0.0.1', () => {
       this.bus = { server: srv, port, base };
       this.emit('bus-ready');
