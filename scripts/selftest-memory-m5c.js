@@ -17,11 +17,10 @@ const bridge = require(integPath);
 const orch = require(orchPath);
 const { MemoryStore, DEFAULT_OPTS } = lib;
 
-let pass = 0;
+const { ok: harnessOk, summary } = require('./_harness');
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
-  pass += 1;
-  console.log(`PASS  ${name}${extra ? '  [' + extra + ']' : ''}`);
+  harnessOk(name, cond, extra);
 }
 function eq(name, got, exp) { ok(name, JSON.stringify(got) === JSON.stringify(exp), `got=${JSON.stringify(got)} exp=${JSON.stringify(exp)}`); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -442,7 +441,8 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-memory-m5c-'));
   ok('测试数据只落 os.tmpdir()（未触碰 ~/.cockpit）',
     path.resolve(tmpRoot).startsWith(path.resolve(os.tmpdir())) && !path.resolve(tmpRoot).startsWith(path.join(os.homedir(), '.cockpit')));
 
-  console.log(`\n全部通过：${pass} 项断言 PASS`);
+  console.log('\n全部通过：');
+  summary();
 })().catch((e) => {
   console.error('自测异常：', e && e.stack ? e.stack : e);
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
