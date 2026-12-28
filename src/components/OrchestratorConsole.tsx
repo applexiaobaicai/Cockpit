@@ -72,7 +72,9 @@ const STATUS_LABEL: Record<string, string> = {
 
 function fmtElapsed(run: Run) {
   const end = run.endedAt || Date.now();
-  const s = Math.max(0, Math.round((end - (run.startedAt || end)) / 1000));
+  // 运行中按墙钟向下取整（整秒才 +1）；已结束任务保持原四舍五入
+  const raw = (end - (run.startedAt || end)) / 1000;
+  const s = Math.max(0, run.endedAt ? Math.round(raw) : Math.floor(raw));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m${s % 60}s`;
@@ -1278,13 +1280,26 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
 
 
 
-  // 生成期间计时，让长时间等待有明确反馈
+  // 生成期间 / 任务看板有运行中任务时计时，让长时间等待有明确反馈
+  // 单一全局 ticker，递归 setTimeout 对齐到下一个整秒边界（墙钟为真值，避免 2~3 秒才跳一次）
+  const boardHasRunning = runs.some(
+    (r) => r.status === 'running' && (r.conductorId || 'conductor') === (activeCid || 'conductor')
+  );
   useEffect(() => {
-    if (!stream?.active) return;
+    if (!stream?.active && !boardHasRunning) return;
     setNowTs(Date.now());
-    const t = setInterval(() => setNowTs(Date.now()), 500);
-    return () => clearInterval(t);
-  }, [stream?.active]);
+    let t = 0;
+    const schedule = () => {
+      t = window.setTimeout(() => {
+        const now = Date.now();
+        // 仅当整秒变化时才 setState，避免同秒重复渲染
+        setNowTs((prev) => (Math.floor(now / 1000) === Math.floor(prev / 1000) ? prev : now));
+        schedule();
+      }, 1000 - (Date.now() % 1000));
+    };
+    schedule();
+    return () => window.clearTimeout(t);
+  }, [stream?.active, boardHasRunning]);
 
   const switchConductor = useCallback(
     async (cid: string) => {
