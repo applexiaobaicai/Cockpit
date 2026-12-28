@@ -610,6 +610,7 @@ class Orchestrator extends EventEmitter {
       pendingImages: [],
       activeTurnImages: null,
       archivedAt: null,
+      questions: null,
     };
   }
 
@@ -670,6 +671,47 @@ class Orchestrator extends EventEmitter {
 
   conductorMetaFile(id) {
     return path.join(this.conductorDir(id), 'meta.json');
+  }
+
+  // 待答的结构化问题（与 meta.json / messages.json 同目录的最小 JSON 文件；无待答题时删除）
+  conductorQuestionsFile(id) {
+    return path.join(this.conductorDir(id), 'questions.json');
+  }
+
+  readConductorQuestions(id) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.conductorQuestionsFile(id), 'utf8'));
+      if (raw && typeof raw === 'object' && Array.isArray(raw.questions) && raw.questions.length) {
+        return {
+          id: String(raw.id || ''),
+          questions: raw.questions,
+          createdAt: Number(raw.createdAt) || Date.now(),
+          answers: raw.answers && typeof raw.answers === 'object' ? raw.answers : null,
+        };
+      }
+    } catch {
+      /* 缺文件 / 脏数据 / 损坏：按无待答题处理，不崩 */
+    }
+    return null;
+  }
+
+  persistConductorQuestions(c) {
+    if (!c || !c.id) return;
+    try {
+      const file = this.conductorQuestionsFile(c.id);
+      if (!c.questions) {
+        try {
+          fs.rmSync(file, { force: true });
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      this.writeAtomic(file, JSON.stringify(c.questions, null, 2));
+    } catch {
+      /* ignore */
+    }
   }
 
   conductorMemoryFile(id) {
@@ -975,6 +1017,7 @@ class Orchestrator extends EventEmitter {
     this.conductors = new Map();
     for (const meta of ordered) {
       const c = this.makeConductor(meta.id, meta.name || meta.id, meta.createdAt, meta.updatedAt, meta.order);
+      c.questions = this.readConductorQuestions(c.id);
       this.migrateLegacyConductor(meta.id, meta);
       this.loadConductorHistory(c);
       this.writeConductorMeta(c);
@@ -1869,6 +1912,7 @@ class Orchestrator extends EventEmitter {
 - 只有三类情况才先派只读定位任务（dispatch_subagent 读代码/造施工单）：需求含糊无法一句话说清；跨多个模块或高风险大改；需先摸清数据结构/协议。
 - 独立只读验收**按需**派，不是每个任务都派：涉及公共基础设施/流程引导词/数据结构、或用户要求复核时才派；普通实现任务以实施任务自带自测 + 实施报告为验收依据。
 - 用户明说「不用问我」「别麻烦」之类时，禁止再抛确认项。
+- 需要用户在多个方案中选择/确认时，**调用 ask_user 工具**提交结构化问题（questions：1..N 题、每题 2..6 个选项，key 缺省按 A/B/C 自动生成）；不要只在正文里写 A/B/C；纯文本兜底仍可保留。
 
 ## 处理会话ID（ses_ 开头）
 - 用户提供 ses_ 开头的会话ID时：**先用 get_session_info 工具查询**它属于哪个工程、标题、Todo 与最近消息，再决定怎么继续。
@@ -2367,6 +2411,91 @@ class Orchestrator extends EventEmitter {
     });
   }
 
+  // ---------- 结构化提问（Cursor 式 Questions 面板） ----------
+  normalizeQuestions(input) {
+    const list = Array.isArray(input) ? input : [];
+    if (!list.length) return { ok: false, error: "questions 不能为空（至少 1 题）" };
+    if (list.length > 12) return { ok: false, error: "questions 最多 12 题" };
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      const q = list[i] && typeof list[i] === "object" ? list[i] : {};
+      const title = String(q.title || "").trim().slice(0, 200);
+      if (!title) return { ok: false, error: `第 ${i + 1} 题缺少 title` };
+      const optsRaw = Array.isArray(q.options) ? q.options : [];
+      if (optsRaw.length < 2 || optsRaw.length > 6) return { ok: false, error: `第 ${i + 1} 题选项数须为 2..6 个` };
+      const options = optsRaw.map((o, j) => {
+        const obj = o && typeof o === "object" ? o : { label: o };
+        const label = String(obj.label || "").trim().slice(0, 200);
+        const key = String(obj.key || "").trim() || String.fromCharCode(65 + j);
+        return { key, label: label || key };
+      });
+      out.push({
+        id: String(q.id || "").trim() || `q${i + 1}`,
+        title,
+        desc: q.desc ? String(q.desc).trim().slice(0, 500) : "",
+        multi: !!q.multi,
+        options,
+      });
+    }
+    return { ok: true, questions: out };
+  }
+
+  // 当前工作待答的结构化问题（无则 null）
+  getQuestions(conductorId) {
+    const c = this.conductors.get(this.resolveConductorId(conductorId));
+    return c && c.questions ? c.questions : null;
+  }
+
+  // 保存作答中的中间态（已勾选项 / Other 文本 / 跳过）→ 落盘，重启后恢复（不触发事件、不改变题目本身）
+  saveQuestionDraft(conductorId, answers) {
+    const c = this.conductors.get(this.resolveConductorId(conductorId));
+    if (!c || !c.questions) return { ok: false, error: "该工作没有待回答的问题" };
+    const draft = answers && typeof answers === "object" ? answers : {};
+    const clean = {};
+    for (const q of c.questions.questions || []) {
+      const a = draft[q.id];
+      if (!a || typeof a !== "object") continue;
+      const rec = { keys: Array.isArray(a.keys) ? a.keys.map(String) : [] };
+      if (a.skipped) rec.skipped = true;
+      if (a.other != null) rec.other = String(a.other);
+      clean[q.id] = rec;
+    }
+    c.questions.answers = Object.keys(clean).length ? clean : null;
+    this.persistConductorQuestions(c);
+    return { ok: true };
+  }
+
+  // 用户提交答案：格式化成一条用户消息 → 复用 sendToConductor 唤醒工作；清空待答问题并推事件
+  async answerQuestions(conductorId, answers) {
+    const c = this.conductors.get(this.resolveConductorId(conductorId));
+    if (!c) return { ok: false, error: "工作不存在" };
+    const pending = c.questions;
+    if (!pending || !Array.isArray(pending.questions) || !pending.questions.length) {
+      return { ok: false, error: "该工作没有待回答的问题" };
+    }
+    const ans = answers && typeof answers === "object" ? answers : {};
+    const lines = pending.questions.map((q, i) => {
+      const a = ans[q.id] || {};
+      const keys = Array.isArray(a.keys) ? a.keys.map(String) : [];
+      const picked = (q.options || []).filter((o) => keys.includes(o.key));
+      const other = a.other != null ? String(a.other).trim() : "";
+      let tailStr = "（未选择）";
+      if (a.skipped) tailStr = "（已跳过）";
+      else if (other) tailStr = "Other: " + other;
+      else if (picked.length) tailStr = picked.map((o) => `${o.key}. ${o.label}`).join(" / ");
+      return `${i + 1}) ${q.title} → ${tailStr}`;
+    });
+    c.questions = null;
+    this.persistConductorQuestions(c);
+    this.send("orchestrator:update", { type: "questions", conductorId: c.id, questions: null });
+    try {
+      await this.sendToConductor("[用户回答]\n" + lines.join("\n"), { conductorId: c.id });
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+    return { ok: true };
+  }
+
   llmTools() {
     return [
       { type: "function", function: { name: "dispatch_subagent", description: "在当前工作下、指定项目目录派发一个任务去执行（异步，完成后按 callbackTo 回调，默认回调给当前工作；下级任务强制归属当前工作，不能跨工作）。下级任务可再派生下级任务下级任务，也可回调同一工作下的其他任务。提供 sessionId 时在该既有会话内继续执行，而不是新建。", parameters: { type: "object", properties: { project: { type: "string", description: "项目绝对路径" }, tool: { type: "string", description: "任务工具：opencode / claude / omp 等" }, prompt: { type: "string", description: "给任务的完整任务说明与验收标准" }, title: { type: "string", description: "简短标题（可选）" }, sessionId: { type: "string", description: "（可选）要恢复继续的既有 OpenCode 会话ID（ses_ 开头）；提供则在该会话内继续" }, callbackTo: { type: "string", description: "（可选）完成回调目标：conductor（工作，默认）或另一个已有任务 id" } }, required: ["project", "tool", "prompt"] } } },
@@ -2378,6 +2507,7 @@ class Orchestrator extends EventEmitter {
       { type: "function", function: { name: "ingest_task", description: "把任务源（URL/文本）解析为可执行任务文本。", parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"] } } },
       { type: "function", function: { name: "show_image", description: "在控制台对话中直接输出/展示一张图片（本地绝对路径或 http(s) URL），用于把图表、截图、示意图展示给用户。也支持在回复中直接用 Markdown 图片或 mermaid/plantuml/dot/svg/html 代码块输出图表。", parameters: { type: "object", properties: { path: { type: "string", description: "本地图片绝对路径（与 url 二选一）" }, url: { type: "string", description: "图片 URL（与 path 二选一）" }, caption: { type: "string", description: "图片说明/标题（可选）" } }, required: [] } } },
       { type: "function", function: { name: "recall_memory", description: "检索本工作自己的记忆碎片（只读；只查当前工作，跨工作不可见），返回摘要块（≤6000 字符、最多 3 个碎片）。用于：用户提到的历史任务细节已被折叠/不在上下文里时，找回当时的约束、决策、文件、未决问题。", parameters: { type: "object", properties: { query: { type: "string", description: "用户/任务关键词：标题、关键词、项目路径或 runId" }, limit: { type: "number", description: "（可选）最多返回碎片数，默认 3，上限 3" }, budget: { type: "number", description: "（可选）返回块字符预算，默认 6000，上限 6000" } }, required: ["query"] } } },
+      { type: "function", function: { name: "ask_user", description: "向用户展示结构化选择题面板（控制台输入框上方的 Questions 面板），用户作答后你会收到一条用户回答消息。适合需要用户在多个方案中选择/确认时使用；本工具立即返回、不阻塞本回合——调用后请在本回合收尾，不要再用正文复述 A/B/C 选项。", parameters: { type: "object", properties: { questions: { type: "array", description: "1..N 道选择题，每题 2..6 个选项", items: { type: "object", properties: { id: { type: "string", description: "题目标识（可选，缺省用 q1/q2…）" }, title: { type: "string", description: "问题标题" }, desc: { type: "string", description: "补充说明（可选）" }, multi: { type: "boolean", description: "是否允许多选（可选，默认单选）" }, options: { type: "array", description: "选项（2..6 个）；key 可省略，按 A/B/C/D… 自动生成", items: { type: "object", properties: { key: { type: "string", description: "选项字母（可选）" }, label: { type: "string", description: "选项文案" } }, required: ["label"] } } }, required: ["title", "options"] } } }, required: ["questions"] } } },
     ];
   }
 
@@ -2464,6 +2594,22 @@ class Orchestrator extends EventEmitter {
   async execTool(name, args, conductor) {
     const cid = conductor && conductor.id ? String(conductor.id) : String(this.conductorId || 'conductor');
     switch (name) {
+      case "ask_user": {
+        const norm = this.normalizeQuestions(args && args.questions);
+        if (!norm.ok) return { ok: false, error: norm.error };
+        const qcid = conductor && conductor.id ? String(conductor.id) : this.resolveConductorId("");
+        const qc = this.conductors.get(qcid);
+        if (!qc) return { ok: false, error: "工作不存在：" + qcid };
+        qc.questions = {
+          id: "q_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+          questions: norm.questions,
+          createdAt: Date.now(),
+          answers: null,
+        };
+        this.persistConductorQuestions(qc);
+        this.send("orchestrator:update", { type: "questions", conductorId: qcid, questions: qc.questions });
+        return `已向用户展示 ${norm.questions.length} 个问题面板。请在本回合收尾，不要再用文字复述 A/B/C 选项；用户提交答案后你会收到一条用户消息。`;
+      }
       case "dispatch_subagent":
         return this.dispatch({ project: args.project, tool: args.tool || "opencode", prompt: args.prompt, title: args.title, sessionId: args.sessionId, callbackTo: args.callbackTo, source: "conductor", conductorId: cid });
       case "get_session_info":

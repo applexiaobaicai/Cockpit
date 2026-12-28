@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import RichMarkdown, { ChatImage } from './RichMarkdown';
 import { Modal } from './Modal';
 import SessionPicker, { type ResumeItem } from './SessionPicker';
+import QuestionsPanel, { type PendingQuestions } from './QuestionsPanel';
 import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
 
 const api = () => window.devdeck;
@@ -237,11 +238,15 @@ type ComposerProps = {
   conductorId: string;
   onSend: (payload: { text: string; attachments: Attachment[] }) => Promise<boolean>;
   toast: (msg: string, err?: boolean) => void;
+  /** 当前工作待答的结构化问题（Questions 面板；空则不渲染） */
+  questions?: PendingQuestions | null;
+  /** 答案提交成功后回调（刷新待答问题） */
+  onAnswered?: () => void;
 };
 
 const DRAFT_SAVE_DEBOUNCE_MS = 800;
 const DRAFT_EMPTY_SIG = '\u0000';
-const Composer = memo(function Composer({ conductorId, onSend, toast }: ComposerProps) {
+const Composer = memo(function Composer({ conductorId, onSend, toast, questions, onAnswered }: ComposerProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attaching, setAttaching] = useState(false);
@@ -441,6 +446,9 @@ const Composer = memo(function Composer({ conductorId, onSend, toast }: Composer
         </div>
       )}
       {attaching && <div className="orch-attach-hint">正在解析附件…</div>}
+      {questions && questions.questions && questions.questions.length > 0 && (
+        <QuestionsPanel conductorId={conductorId} data={questions} toast={toast} onDone={onAnswered} />
+      )}
       <div className="orch-input">
         <textarea
           value={input}
@@ -648,6 +656,8 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   const [targets, setTargets] = useState<string[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
   const [messages, setMessages] = useState<Msg[]>([]);
+  // 当前工作待答的结构化问题（cursor 式 Questions 面板数据；null=无）
+  const [questions, setQuestions] = useState<PendingQuestions | null>(null);
   const [conductors, setConductors] = useState<ConductorInfo[]>([]);
   const [archived, setArchived] = useState<ArchivedConductor[]>([]);
   const [showArchive, setShowArchive] = useState(false);
@@ -998,6 +1008,18 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     [scheduleScrollBottom]
   );
 
+  // 待答的结构化问题（orchestrator:questions；无待答题返回 null）
+  const loadQuestions = useCallback(async (cid?: string) => {
+    try {
+      const apiq = api()?.orchestrator;
+      if (!apiq || typeof apiq.questions !== 'function') return;
+      const q = await apiq.questions(cid || activeCidRef.current || 'conductor');
+      setQuestions(q && q.questions && q.questions.length ? q : null);
+    } catch {
+      /* 无待答问题 / 接口不可用：静默忽略 */
+    }
+  }, []);
+
   const refreshConductors = useCallback(async () => {
     if (!hasMultiConductors()) return;
     try {
@@ -1132,6 +1154,13 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     };
     const off = api().orchestrator.onUpdate((e: any) => {
       if (!e) return;
+      if (e.type === 'questions') {
+        const qcid = String(e.conductorId || 'conductor');
+        if (!activeCidRef.current || qcid === (activeCidRef.current || 'conductor')) {
+          setQuestions(e.questions && e.questions.questions && e.questions.questions.length ? e.questions : null);
+        }
+        return;
+      }
       if (e.type === 'run' && e.run) {
         setRuns((prev) => {
           const i = prev.findIndex((r) => r.id === e.run.id);
@@ -1223,13 +1252,16 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
 
   useEffect(() => {
     if (starting) return;
-    const t = setInterval(() => {
+    const tick = () => {
       loadMessages(activeCidRef.current);
       loadStatus();
       refreshConductors();
-    }, 2500);
+      loadQuestions(activeCidRef.current);
+    };
+    tick();
+    const t = setInterval(tick, 2500);
     return () => clearInterval(t);
-  }, [starting, loadMessages, loadStatus, refreshConductors]);
+  }, [starting, loadMessages, loadStatus, refreshConductors, loadQuestions]);
 
   // 切回工作台 / 切换工作页签后，始终滚动到会话内容底部
   useEffect(() => {
@@ -1271,10 +1303,12 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           /* ignore */
         }
       }
+      setQuestions(null);
+      loadQuestions(cid);
       await loadMessages(cid, true);
       scheduleScrollBottom(true);
     },
-    [loadMessages, scheduleScrollBottom]
+    [loadMessages, scheduleScrollBottom, loadQuestions]
   );
 
   const createConductor = async () => {
@@ -2134,6 +2168,8 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           conductorId={activeCid || 'conductor'}
           onSend={sendPayload}
           toast={toast}
+          questions={questions}
+          onAnswered={() => loadQuestions(activeCidRef.current)}
         />
       </div>
 

@@ -125,6 +125,9 @@ contextBridge.exposeInMainWorld('devdeck', {
     conductorRestore: (id) => ipcRenderer.invoke('orchestrator:conductorRestore', id),
     conductorSelect: (id) => ipcRenderer.invoke('orchestrator:conductorSelect', id),
     conductorReorder: (ids) => ipcRenderer.invoke('orchestrator:conductorReorder', ids),
+    questions: (conductorId) => ipcRenderer.invoke('orchestrator:questions', conductorId),
+    answer: (payload) => ipcRenderer.invoke('orchestrator:answer', payload),
+    questionDraft: (payload) => ipcRenderer.invoke('orchestrator:questionDraft', payload),
     onUpdate: (cb) => on('orchestrator:update', cb),
   },
   plugins: {

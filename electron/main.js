@@ -511,6 +511,11 @@ function wire() {
   h('orchestrator:image', (src) => orchestrator.readImage(src));
   // 记忆调试（M5b）：只读观测本工作的碎片/等级/归一化权重/命中/最近激活；失败降级 { ok:false } 不抛
   h('orchestrator:memoryDebug', (conductorId) => orchestrator.memoryDebug(conductorId));
+  // Cursor 式结构化提问：读取当前工作待答问题 / 提交答案（答案经 sendToConductor 唤醒工作）
+  h('orchestrator:questions', (conductorId) => orchestrator.getQuestions(conductorId));
+  h('orchestrator:answer', (payload) => orchestrator.answerQuestions(payload && payload.conductorId, payload && payload.answers));
+  // 作答中间态（已勾选项 / Other / 跳过）落盘：重启后恢复面板勾选状态
+  h('orchestrator:questionDraft', (payload) => orchestrator.saveQuestionDraft(payload && payload.conductorId, payload && payload.answers));
   h('conductor:messages', (conductorId, limit) => orchestrator.conductorMessages(conductorId, limit));
   h('conductor:send', (payload) => orchestrator.sendToConductor(payload));
   // 聊天框草稿（按 conductorId 隔离持久化）：<conductorDir>/draft.json + draft-attachments/
