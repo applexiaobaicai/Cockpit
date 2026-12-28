@@ -723,7 +723,7 @@ if (singleInstanceLock) app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
-app.on('before-quit', () => {
+function shutdownAll() {
   try {
     procs.stopAll();
     tunnel.list().forEach((t) => tunnel.stop(t.id));
@@ -738,5 +738,33 @@ app.on('before-quit', () => {
     } catch {
       /* ignore */
     }
+  }
+}
+app.on('before-quit', shutdownAll);
+
+// W4-1（M14）：信号 / 未捕获异常兜底（kill -9 拦不住，靠 procs 的 pid 文件下次启动清理）
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(sig, () => {
+    try {
+      shutdownAll();
+    } finally {
+      process.exit(0);
+    }
+  });
+}
+process.on('uncaughtException', (e) => {
+  try {
+    console.error('[uncaughtException]', (e && e.stack) || e);
+    shutdownAll();
+  } catch {
+    /* ignore */
+  }
+  process.exit(1);
+});
+process.on('unhandledRejection', (e) => {
+  try {
+    console.error('[unhandledRejection]', (e && e.stack) || e);
+  } catch {
+    /* ignore */
   }
 });

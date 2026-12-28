@@ -1,7 +1,47 @@
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const MAX_LOGS = 4000;
+
+// W4-1（M14）：detached 服务进程的 pid 登记表，供下次启动清理残留
+// （照抄 orchestrator.js:181 的 conductor.pids 先例：同目录 ~/.cockpit/orchestrator/）
+const PIDS_FILE = path.join(os.homedir(), '.cockpit', 'orchestrator', 'procs.pids');
+
+function readPids() {
+  try {
+    return String(fs.readFileSync(PIDS_FILE, 'utf8') || '')
+      .split('\n')
+      .map((x) => Number(x.trim()))
+      .filter((x) => x > 0);
+  } catch {
+    return [];
+  }
+}
+
+function writePids(pids) {
+  try {
+    fs.mkdirSync(path.dirname(PIDS_FILE), { recursive: true });
+    fs.writeFileSync(PIDS_FILE, pids.join('\n'), 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+function addPid(pid) {
+  if (!pid) return;
+  const pids = readPids();
+  if (pids.includes(pid)) return;
+  pids.push(pid);
+  writePids(pids);
+}
+
+function removePid(pid) {
+  if (!pid) return;
+  writePids(readPids().filter((x) => x !== pid));
+}
 
 function detectListenPort(line) {
   const s = String(line || '');
@@ -27,6 +67,15 @@ class ProcManager extends EventEmitter {
     super();
     this.procs = new Map();
     this.seq = 0;
+    // W4-1（M14）：清理上次实例遗留的服务进程（kill -9 / 崩溃时 before-quit 不触发，这里兜底）
+    for (const pid of readPids()) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        /* ignore */
+      }
+    }
+    writePids([]);
   }
 
   info(p) {
@@ -89,6 +138,7 @@ class ProcManager extends EventEmitter {
       logs: [],
     };
     this.procs.set(id, p);
+    addPid(p.pid); // W4-1（M14）：登记 pid，主进程被强杀后下次启动可清理
 
     const onData = (buf) => {
       const text = buf.toString();
@@ -100,6 +150,7 @@ class ProcManager extends EventEmitter {
     child.on('exit', (code, signal) => {
       p.status = 'stopped';
       p.exitCode = code;
+      removePid(p.pid); // W4-1（M14）：已退出的 pid 不再登记
       this.push(p, `\n[进程退出] code=${code} signal=${signal}`);
       this.emit('update', this.info(p));
     });
@@ -142,6 +193,7 @@ class ProcManager extends EventEmitter {
       try {
         process.kill(-p.pid, 'SIGKILL');
       } catch {}
+      removePid(p.pid); // W4-1（M14）：已发 SIGKILL，不再登记该 pid（正常路径由 exit 事件先摘除）
     }, 4000);
   }
 
