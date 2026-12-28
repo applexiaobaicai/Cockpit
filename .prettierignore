@@ -1,0 +1,24 @@
+# 依赖
+node_modules/
+
+# 构建产物 / 打包产物（生成物，不入格式化）
+dist/
+dist-electron/
+out/
+release/
+Cockpit.app/
+*.app/
+
+# 锁文件（由包管理器生成）
+package-lock.json
+pnpm-lock.yaml
+
+# 本机运行时数据 / 日志 / 缓存
+.dev.log
+*.log
+dump.rdb
+.DS_Store
+
+# 压缩 / 生成的前端资源
+*.min.js
+*.min.css
