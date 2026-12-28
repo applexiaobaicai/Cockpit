@@ -17,6 +17,7 @@ const agentTools = require('./agent-tools');
 const tools = require('./tools');
 const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
+const opencodeDb = require('./opencode-db');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -499,61 +500,8 @@ class Orchestrator extends EventEmitter {
 
   // ---------- 直接读 OpenCode 数据库（服务端 /message 对 CLI run 写入的会话视图会漂移，DB 才是权威）----------
   async runDb(sql) {
-    const db = this.findOpenCodeDb();
-    if (!db) return [];
-    const bin = this.findSqlite3();
-    const one = (args) =>
-      new Promise((resolve) => {
-        execFile(bin, args, { timeout: 20000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
-          if (err) return resolve(null);
-          try {
-            const rows = JSON.parse(stdout.trim());
-            return resolve(Array.isArray(rows) ? rows : []);
-          } catch {
-            return resolve(null);
-          }
-        });
-      });
-    let rows = await one(['-json', '-readonly', `file:${db}?mode=ro`, String(sql)]);
-    if (rows === null) rows = await one(['-json', '-readonly', db, String(sql)]);
-    if (rows === null) {
-      // 最后兜底：opencode db（小数据量可用，大数据会被截断，仅作回退）
-      const bin2 = await this.loginWhich('opencode');
-      if (bin2) {
-        rows = await new Promise((resolve) => {
-          execFile(bin2, ['db', '--format', 'json', String(sql)], { timeout: 15000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
-            if (err) return resolve([]);
-            try {
-              const r = JSON.parse(stdout.trim());
-              resolve(Array.isArray(r) ? r : []);
-            } catch {
-              resolve([]);
-            }
-          });
-        });
-      } else {
-        rows = [];
-      }
-    }
-    return rows || [];
-  }
-
-  findSqlite3() {
-    for (const c of ['/usr/bin/sqlite3', '/opt/homebrew/bin/sqlite3', '/usr/local/bin/sqlite3']) {
-      if (fs.existsSync(c)) return c;
-    }
-    return 'sqlite3';
-  }
-
-  findOpenCodeDb() {
-    const cands = [
-      path.join(os.homedir(), '.local/share/opencode/opencode.db'),
-      '/Users/shenyong/.local/share/opencode/opencode.db',
-    ];
-    for (const p of cands) {
-      if (fs.existsSync(p)) return p;
-    }
-    return null;
+    const r = await opencodeDb.runSql(String(sql));
+    return r && Array.isArray(r.rows) ? r.rows : [];
   }
 
   async dbMessages(sessionId, limit = 60) {

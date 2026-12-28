@@ -4,6 +4,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const tools = require('./tools');
 const { sqlQuote } = require('./sql');
+const opencodeDb = require('./opencode-db');
 
 const SECRET_RE = /(?:api[_-]?key|secret[_-]?key|access[_-]?token|password|passwd|credential|authorization:\s*bearer|BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY|AKIA[0-9A-Z]{16}|xox[baprs]-)/i;
 
@@ -31,66 +32,6 @@ function stripUserQuery(text) {
   const m = t.match(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/i);
   if (m) return m[1].trim();
   return t.replace(/<timestamp>[\s\S]*?<\/timestamp>/gi, '').trim();
-}
-
-function findSqlite3() {
-  for (const c of ['/usr/local/bin/sqlite3', '/usr/bin/sqlite3', '/opt/homebrew/bin/sqlite3']) {
-    if (fs.existsSync(c)) return c;
-  }
-  return 'sqlite3';
-}
-
-function findOpenCodeDb() {
-  const cands = [
-    '/Users/shenyong/.local/share/opencode/opencode.db',
-    path.join(os.homedir(), '.local/share/opencode/opencode.db'),
-  ];
-  const seen = new Set();
-  for (const p of cands) {
-    const n = normPath(p);
-    if (seen.has(n)) continue;
-    seen.add(n);
-    if (fs.existsSync(n)) return n;
-  }
-  return null;
-}
-
-function runExec(bin, args, opts) {
-  return new Promise((resolve) => {
-    execFile(bin, args, { timeout: 20000, maxBuffer: 4 * 1024 * 1024, ...(opts || {}) }, (err, stdout, stderr) => {
-      resolve({ code: err ? err.code || 1 : 0, stdout: stdout || '', stderr: stderr || '', error: err ? err.message : '' });
-    });
-  });
-}
-
-async function runSqlite(sql) {
-  const db = findOpenCodeDb();
-  if (!db) return { ok: false, error: '未找到 OpenCode 数据库', rows: [] };
-  const bin = findSqlite3();
-  const uri = `file:${db}?mode=ro`;
-  let r = await runExec(bin, ['-json', '-readonly', uri, sql]);
-  if (r.code !== 0) {
-    r = await runExec(bin, ['-json', '-readonly', db, sql]);
-  }
-  if (r.code !== 0) {
-    const fb = await tools.runShell(`opencode db --format json ${JSON.stringify(sql)}`, os.homedir(), 20000);
-    if (fb.code === 0) {
-      try {
-        const rows = fb.stdout.trim() ? JSON.parse(fb.stdout) : [];
-        return { ok: true, rows: Array.isArray(rows) ? rows : [], error: '' };
-      } catch (e) {
-        return { ok: false, error: 'OpenCode db 输出无法解析', rows: [] };
-      }
-    }
-    const msg = (r.stderr || r.error || fb.stderr || 'sqlite 查询失败').trim();
-    return { ok: false, error: msg, rows: [] };
-  }
-  try {
-    const rows = r.stdout.trim() ? JSON.parse(r.stdout) : [];
-    return { ok: true, rows: Array.isArray(rows) ? rows : [], error: '' };
-  } catch {
-    return { ok: false, error: 'sqlite JSON 解析失败', rows: [] };
-  }
 }
 
 function parentDirs(projectDir, levels) {
@@ -124,7 +65,7 @@ async function listOpenCodeSessions(projectDir) {
     ORDER BY CASE WHEN s.parent_id IS NULL OR s.parent_id = '' THEN 0 ELSE 1 END, s.time_updated DESC
     LIMIT 80
   `.replace(/\s+/g, ' ').trim();
-  const q = await runSqlite(sql);
+  const q = await opencodeDb.runSql(sql);
   if (!q.ok) return { sessions: [], error: q.error || 'OpenCode 会话扫描失败' };
   const sessions = q.rows.map((r) => ({
     id: r.id,
@@ -150,7 +91,7 @@ async function listAllSessions(roots, search) {
     ORDER BY s.time_updated DESC
     LIMIT 600
   `.replace(/\s+/g, ' ').trim();
-  const q = await runSqlite(sql);
+  const q = await opencodeDb.runSql(sql);
   if (!q.ok) return { sessions: [], error: q.error || '会话扫描失败' };
   const rootArr = (roots || []).map(normPath).filter(Boolean);
   const sessions = q.rows.map((r) => {
@@ -191,7 +132,7 @@ async function latestOpenCodeSession(projectDir, sinceMs) {
     ORDER BY time_created DESC
     LIMIT 20
   `.replace(/\s+/g, ' ').trim();
-  const q = await runSqlite(sql);
+  const q = await opencodeDb.runSql(sql);
   if (!q.ok) return { session: null, error: q.error || 'OpenCode 会话扫描失败' };
   const rows = q.rows.map((r) => ({
     id: r.id,
