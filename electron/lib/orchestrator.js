@@ -17,7 +17,6 @@ const agentTools = require('./agent-tools');
 const tools = require('./tools');
 const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
-const { swallow } = require('./log-swallow');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -4707,5 +4706,9 @@ function lastAssistantText(msgs) {
   }
   return '';
 }
+
+// 注：log-swallow 的 require 放在文件末尾而非顶部 require 区 —— plugins/memory-path 的静态流程图
+// 锚定了本文件的具体行号（scripts/selftest-memory-path.js 会校验），顶部插行会让锚点整体错位。
+const { swallow } = require('./log-swallow');
 
 module.exports = new Orchestrator();
