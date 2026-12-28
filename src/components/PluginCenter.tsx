@@ -1,15 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
-import SchedulerPanel from './SchedulerPanel';
-import UsageStatsPanel from './UsageStatsPanel';
-import TokenThroughputPanel from './TokenThroughputPanel';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getPanelComponent } from '../pluginUi';
 
 const api = () => window.devdeck;
-
-const PANEL_COMPONENTS: Record<string, ComponentType<{ toast?: (msg: string, err?: boolean) => void }>> = {
-  scheduler: SchedulerPanel,
-  'usage-stats': UsageStatsPanel,
-  'token-throughput': TokenThroughputPanel,
-};
 
 interface PluginInfo {
   id: string;
@@ -90,15 +82,15 @@ export default function PluginCenter({ toast }: { toast?: (msg: string, err?: bo
   };
 
   const sel = plugins.find((p) => p.id === selected) || null;
-  const panelName = sel ? sel.panel?.component || (sel.id === 'usage-stats' ? 'usage-stats' : '') : '';
-  const PanelComp = panelName ? PANEL_COMPONENTS[panelName] : undefined;
+  const panelName = sel ? sel.panel?.component || '' : '';
+  const PanelComp = sel && panelName ? getPanelComponent(sel.id, panelName) : undefined;
 
   return (
     <div className="plugin-center">
       <div className="plugin-center-head">
         <div>
-          <div className="sched-title">插件中心</div>
-          <div className="muted">可插拔扩展：内置插件目录 app/plugins，用户插件目录 ~/.cockpit/plugins；停用后对应定时器/面板同步停止。</div>
+          <div className="plugin-center-title">插件中心</div>
+          <div className="muted">可插拔扩展：内置插件目录 plugins，用户插件目录 ~/.cockpit/plugins；停用后对应定时器/面板同步停止。</div>
         </div>
         <div className="spacer" />
         <button className="btn small" onClick={() => load()} disabled={loading}>{loading ? '刷新中…' : '刷新'}</button>

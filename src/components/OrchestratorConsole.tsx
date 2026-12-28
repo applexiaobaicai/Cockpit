@@ -4,6 +4,7 @@ import { Modal } from './Modal';
 import SessionPicker, { type ResumeItem } from './SessionPicker';
 import QuestionsPanel, { type PendingQuestions } from './QuestionsPanel';
 import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
+import { PluginSlot } from '../pluginUi';
 
 const api = () => window.devdeck;
 const hasMultiConductors = () => typeof api()?.orchestrator?.conductors === 'function';
@@ -682,46 +683,6 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   // 主 Agent 当前回合「中止」按钮的请求进行中态（disabled 防重复点击；后端亦幂等）
   const [abortTurnBusy, setAbortTurnBusy] = useState(false);
   const [nowTs, setNowTs] = useState(Date.now());
-  // 主 Agent 头部轻量指标：tokens 实时吞吐量（只走 token-throughput 插件通道，本组件不解析日志）
-  const [tps, setTps] = useState<{ nowTokensPerSec?: number; windowSec?: number; idle?: boolean; activeRuns?: any[] } | null>(null);
-  useEffect(() => {
-    let alive = true;
-    let offUpdate: any = null;
-    const fetchTps = async () => {
-      try {
-        const plugins = api()?.plugins;
-        if (!plugins || typeof plugins.call !== 'function') {
-          if (alive) setTps(null);
-          return;
-        }
-        const r = await plugins.call('token-throughput', 'getThroughput', {
-          conductorId: activeCid || 'conductor',
-          window: 15,
-        });
-        if (alive) setTps(r && typeof r === 'object' ? r : null);
-      } catch {
-        // 插件被禁用 / 未加载 / 接口异常：静默降级为 —，不弹 toast、不影响其它渲染
-        if (alive) setTps(null);
-      }
-    };
-    fetchTps();
-    const timer = window.setInterval(fetchTps, 2000);
-    try {
-      const plugins = api()?.plugins;
-      if (plugins && typeof plugins.onUpdate === 'function') offUpdate = plugins.onUpdate(() => { fetchTps(); });
-    } catch {
-      /* ignore */
-    }
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-      try {
-        if (typeof offUpdate === 'function') offUpdate();
-      } catch {
-        /* ignore */
-      }
-    };
-  }, [activeCid]);
 
   const [showLog, setShowLog] = useState<string | null>(null);
   const [logText, setLogText] = useState('');
@@ -1812,13 +1773,6 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     return !sessProject || s.project === sessProject;
   });
 
-  // 头部 token 吞吐量指标展示值：idle / 无数据 / 非数值 → 显示 —
-  const tpsOk = !!tps && !tps.idle && typeof tps.nowTokensPerSec === 'number' && Number.isFinite(tps.nowTokensPerSec);
-  const tpsText = tpsOk ? `⟳ ${Math.round((tps!.nowTokensPerSec as number) * 10) / 10} tokens/s` : '—';
-  const tpsTitle = tpsOk
-    ? `tokens 实时吞吐量：${tps!.windowSec || 15}s 窗口 · 活跃运行 ${(tps!.activeRuns || []).length} 个（来自 token-throughput 插件）`
-    : 'tokens 实时吞吐量：暂无数据（最近 15s 窗口无 usage 行，或 token-throughput 插件未启用）';
-
   // 二级会话 tab 的任务列表：按该 tab 承载的 runIds 从 runs state 实时解析（无任务时为空数组）
   const activeSubCid = activeCid || 'conductor';
   const activeSub = (subTabs[activeSubCid] || []).find((t) => t.id === activeSubId[activeSubCid]) || null;
@@ -2052,9 +2006,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           </button>
           <div className="spacer" />
           <span className={'orch-badge ' + (ready ? 'ok' : 'warn')}>{ready ? '已连接' : starting ? '启动中…' : '未就绪'}</span>
-          <span className={'orch-tps-metric' + (tpsOk ? ' on' : '')} title={tpsTitle}>
-            {tpsText}
-          </span>
+          <PluginSlot name="orchestratorHeader" props={{ conductorId: activeCid }} />
           <span className="muted">运行中 {running.length}</span>
         </div>
         {statusErr && <div className="orch-err">工作启动失败：{statusErr}（请确认 opencode 已安装且在 PATH 中）</div>}
