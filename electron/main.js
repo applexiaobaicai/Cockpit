@@ -365,14 +365,23 @@ function wire() {
     });
 
     // 后台等待编译结束，成功后再启动后端（失败则取消并在日志里说明）
+    const COMPILE_WAIT_MS = 10 * 60 * 1000; // W4-4（M47）：编译等待上限（10 分钟，取值待确认）
     (async () => {
       const done = await new Promise((resolve) => {
         const cur = procs.raw(buildInfo.id);
         if (cur && cur.status === 'stopped') return resolve(cur);
         const onUpdate = (e) => {
           if (e.id !== buildInfo.id || e.status !== 'stopped') return;
-          procs.removeListener('update', onUpdate);
+          cleanup();
           resolve(procs.raw(buildInfo.id));
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve(null);
+        }, COMPILE_WAIT_MS);
+        const cleanup = () => {
+          clearTimeout(timer);
+          procs.removeListener('update', onUpdate);
         };
         procs.on('update', onUpdate);
       });
@@ -387,7 +396,13 @@ function wire() {
         key: run.key, name: run.name, project, service: run.key,
         cwd: run.cwd, command: run.command, port: run.port, env: env || {},
       });
-    })();
+    })().catch((e) => {
+      try {
+        send('proc:log', { id: buildInfo.id, line: `[等待编译结束失败] ${(e && e.message) || e}` });
+      } catch {
+        /* ignore */
+      }
+    });
 
     return { ok: true, buildId: buildInfo.id };
   });
