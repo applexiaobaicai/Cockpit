@@ -14,6 +14,9 @@ const skills = require('./skills');
 const memoryBridge = require('./memory-integration');
 const memoryStore = require('./memory-store');
 const agentTools = require('./agent-tools');
+const tools = require('./tools');
+const { sqlQuote } = require('./sql');
+const { writeAtomic } = require('./atomic-write');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -135,7 +138,7 @@ class Orchestrator extends EventEmitter {
     // 供 abortConductorTurn(conductorId) 随时中止该工作正在请求模型的那一轮（幂等）
     this.activeTurns = new Map();
     // M4b：碎片激活后同步提升 refs 关联的长期记忆条目权重（onActivated 钩子见 onFragmentsActivated）
-    this.memory = memoryBridge.createManager({ onActivated: (cid, ids) => this.onFragmentsActivated(cid, ids) });
+    this.ensureMemory();
   }
 
   init(opts = {}) {
@@ -415,17 +418,21 @@ class Orchestrator extends EventEmitter {
     return { ...this.runView(r), result: String(r.result || '') };
   }
 
+  flushPersist() {
+    this.persistTimer = null;
+    try {
+      // 持久化保留全量 result（persistedRun：不含 resultPreview/logTail 等投影字段，与 P0 之前 state 等价）
+      const saved = [...this.runs.values()].map((r) => this.persistedRun(r));
+      store.patch({ orchestrator: { conductorId: this.conductorId, runs: saved } });
+    } catch {
+      /* ignore */
+    }
+  }
+
   persist() {
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
-      this.persistTimer = null;
-      try {
-        // 持久化保留全量 result（persistedRun：不含 resultPreview/logTail 等投影字段，与 P0 之前 state 等价）
-        const saved = [...this.runs.values()].map((r) => this.persistedRun(r));
-        store.patch({ orchestrator: { conductorId: this.conductorId, runs: saved } });
-      } catch {
-        /* ignore */
-      }
+      this.flushPersist();
     }, 400);
   }
 
@@ -476,14 +483,7 @@ class Orchestrator extends EventEmitter {
   }
 
   freePort(start) {
-    return new Promise((resolve) => {
-      const srv = net.createServer();
-      srv.once('error', () => resolve(this.freePort(start + 1)));
-      srv.listen(start, '127.0.0.1', () => {
-        const port = srv.address().port;
-        srv.close(() => resolve(port));
-      });
-    });
+    return tools.findFreePort(Number(start) || 5272);
   }
 
   // ---------- 会话工具（无头 standalone 模式：不常驻 opencode server）
@@ -492,7 +492,7 @@ class Orchestrator extends EventEmitter {
   async sessionExists(sessionId) {
     if (!sessionId) return false;
     const rows = await this.runDb(
-      `SELECT id FROM session WHERE id='${String(sessionId).replace(/'/g, "''")}' LIMIT 1`,
+      `SELECT id FROM session WHERE id=${sqlQuote(sessionId)} LIMIT 1`,
     );
     return rows.length > 0;
   }
@@ -557,10 +557,11 @@ class Orchestrator extends EventEmitter {
   }
 
   async dbMessages(sessionId, limit = 60) {
-    const sid = String(sessionId || '').replace(/'/g, "''");
-    if (!sid) return [];
-    const ms = await this.runDb(`SELECT id, data FROM message WHERE session_id='${sid}' ORDER BY time_created ASC`);
-    const ps = await this.runDb(`SELECT message_id, data FROM part WHERE session_id='${sid}' ORDER BY time_created ASC`);
+    const rawSid = String(sessionId || '');
+    if (!rawSid) return [];
+    const sid = sqlQuote(rawSid);
+    const ms = await this.runDb(`SELECT id, data FROM message WHERE session_id=${sid} ORDER BY time_created ASC`);
+    const ps = await this.runDb(`SELECT message_id, data FROM part WHERE session_id=${sid} ORDER BY time_created ASC`);
     const partsByMsg = {};
     for (const p of ps) {
       let d;
@@ -620,13 +621,18 @@ class Orchestrator extends EventEmitter {
     return path.join(this.conductorsDir, String(id || ''));
   }
 
+  ensureMemory() {
+    if (!this.memory) this.memory = memoryBridge.createManager({ onActivated: (cid, ids) => this.onFragmentsActivated(cid, ids) });
+    return this.memory;
+  }
+
   // 记忆碎片接入层（T2）：按 conductorId 隔离到自己的 <conductorDir>/memory/；
   // 集成层吞掉一切异常并退回“无记忆”，绝不阻塞派发/回调链路
   memoryFor(cid) {
     try {
       const id = String(cid || this.conductorId || '').trim();
       if (!id || !this.conductorsDir) return null;
-      if (!this.memory) this.memory = memoryBridge.createManager({ onActivated: (cid, ids) => this.onFragmentsActivated(cid, ids) });
+      this.ensureMemory();
       return this.memory.forConductor(this.conductorDir(id), id);
     } catch {
       return null;
@@ -907,10 +913,7 @@ class Orchestrator extends EventEmitter {
   }
 
   writeAtomic(file, text) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.tmp';
-    fs.writeFileSync(tmp, text, 'utf8');
-    fs.renameSync(tmp, file);
+    return writeAtomic(file, text);
   }
 
   writeConductorMeta(c) {
@@ -1395,9 +1398,7 @@ class Orchestrator extends EventEmitter {
         order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
       }));
       fs.mkdirSync(this.root, { recursive: true });
-      const tmp = this.conductorsIndexFile + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ activeId: this.conductorId, list }, null, 2), 'utf8');
-      fs.renameSync(tmp, this.conductorsIndexFile);
+      writeAtomic(this.conductorsIndexFile, JSON.stringify({ activeId: this.conductorId, list }, null, 2));
     } catch {
       /* ignore */
     }
@@ -2694,8 +2695,8 @@ class Orchestrator extends EventEmitter {
   // 根据会话ID查询会话归属工程 / 标题 / Todo / 最近消息（供工作确认某个既有会话）
   async getSessionInfo(sessionId, conductorId = '') {
     const rawSid = String(sessionId || '').trim();
-    const sid = rawSid.replace(/'/g, "''");
-    if (!sid) return { error: '缺少会话ID' };
+    if (!rawSid) return { error: '缺少会话ID' };
+    const sid = sqlQuote(rawSid);
     const cid = String(conductorId || '').trim();
     if (cid) {
       const owners = this.sessionOwners(rawSid);
@@ -2703,15 +2704,15 @@ class Orchestrator extends EventEmitter {
         return { error: '该会话属于其他工作，已隔离，无法访问', sessionId: rawSid };
       }
     }
-    const rows = await this.runDb(`SELECT id, title, directory, agent, time_created, time_updated FROM session WHERE id='${sid}' LIMIT 1`);
+    const rows = await this.runDb(`SELECT id, title, directory, agent, time_created, time_updated FROM session WHERE id=${sid} LIMIT 1`);
     if (!rows.length) return { error: '未找到该会话：' + sessionId, sessionId };
     const s = rows[0];
     const todos = await this.runDb(
-      `SELECT content, status, priority FROM todo WHERE session_id='${sid}' ORDER BY position ASC LIMIT 30`,
+      `SELECT content, status, priority FROM todo WHERE session_id=${sid} ORDER BY position ASC LIMIT 30`,
     );
     let recent = [];
     try {
-      recent = await this.dbMessages(sid, 8);
+      recent = await this.dbMessages(rawSid, 8);
     } catch {
       /* ignore */
     }
@@ -3326,6 +3327,7 @@ class Orchestrator extends EventEmitter {
     child.stdout && child.stdout.on('data', capture);
     child.stderr && child.stderr.on('data', capture);
     child.on('exit', (code) => {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
       if (run.status === 'running') {
         const finalText = String(run.result || '');
         const emptyOutput = !finalText.trim();
@@ -3341,6 +3343,7 @@ class Orchestrator extends EventEmitter {
       this.onRunFinished(run);
     });
     child.on('error', (e) => {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
       if (run.status === 'running') {
         run.status = 'error';
         run.error = String(e.message || e);
@@ -4261,6 +4264,16 @@ class Orchestrator extends EventEmitter {
     // M5c-1：退出前强制 flush 所有已缓存工作待合并的 hit 计数写回（幂等，不落新文件）
     try {
       if (this.memory && typeof this.memory.flushAll === 'function') this.memory.flushAll();
+    } catch {
+      /* ignore */
+    }
+    // W2-6：退出前 flush 400ms 去抖持久化，避免终态/usage/endedAt 丢失
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    try {
+      this.flushPersist();
     } catch {
       /* ignore */
     }

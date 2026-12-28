@@ -94,6 +94,7 @@ expect eof
     child.on('exit', (code) => {
       t.status = 'stopped';
       t.exitCode = code;
+      try { fs.unlinkSync(t.file); } catch { /* ignore */ }
       this.emit('update', this.info(t));
     });
     this.emit('update', this.info(t));

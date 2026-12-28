@@ -62,6 +62,20 @@ function detectListenPort(line) {
   return null;
 }
 
+// W2-3：轮询 pid 存活，退出即 resolve（超时兜底），procs.js 内部与 main.js 共用
+function waitForExit(pid, timeout = 6000) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const tick = () => {
+      let alive = true;
+      try { process.kill(pid, 0); } catch { alive = false; }
+      if (!alive || Date.now() - t0 > timeout) return resolve();
+      setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+
 class ProcManager extends EventEmitter {
   constructor() {
     super();
@@ -138,6 +152,7 @@ class ProcManager extends EventEmitter {
       logs: [],
     };
     this.procs.set(id, p);
+    p.child = child; // W2-4：保留 ChildProcess 引用，供 stop 的回退 kill 分支使用（info() 是白名单，不外泄）
     addPid(p.pid); // W4-1（M14）：登记 pid，主进程被强杀后下次启动可清理
 
     const onData = (buf) => {
@@ -210,8 +225,10 @@ class ProcManager extends EventEmitter {
       port: p.port,
       env: p.env,
     };
+    const oldPid = p.pid;
     this.stop(id);
-    setTimeout(() => this.start(opts), 1500);
+    // W2-3：轮询旧 pid 存活，退出即启动（上限 6000ms > stop 里 4000ms 的 SIGKILL 宽限），避免 EADDRINUSE
+    waitForExit(oldPid).then(() => this.start(opts));
     return opts;
   }
 
@@ -221,3 +238,4 @@ class ProcManager extends EventEmitter {
 }
 
 module.exports = new ProcManager();
+module.exports.waitForExit = waitForExit;

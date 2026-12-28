@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const os = require('os');
 
 const store = require('./lib/store');
+const { readJSON } = require('./lib/fsutil');
 const projects = require('./lib/projects');
 const procs = require('./lib/procs');
 const tools = require('./lib/tools');
@@ -185,13 +186,6 @@ function nvmPrefix(ver) {
   return `source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; nvm use ${target} >/dev/null 2>&1; `;
 }
 
-function readJSON(p) {
-  try {
-    return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch {
-    return null;
-  }
-}
 function findJar(dir) {
   try {
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jar') && !f.endsWith('-sources.jar'));
@@ -339,7 +333,7 @@ function wire() {
       env: p.env || {},
     };
     procs.stop(id);
-    await new Promise((r) => setTimeout(r, 1500));
+    await procs.waitForExit(p.pid);
     if (p.status !== 'stopped') p.status = 'stopped';
     return startWithFreePort(opts);
   });
