@@ -18,12 +18,7 @@ const orch = require(orchPath);
 
 const LIMIT = 8000; // 与 orchestrator.js 的 MEMORY_CONTEXT_CHARS 一致（本用例只读不改该常量）
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-mem-m4-'));
-let pass = 0;
-let fail = 0;
-function ok(name, cond, extra) {
-  if (cond) { pass += 1; console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`); }
-  else { fail += 1; console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`); }
-}
+const { ok, summary } = require('./_harness');
 const entrySize = (e) => {
   try {
     return JSON.stringify(e).length + 1;
@@ -178,8 +173,8 @@ const big = (prefix, n) => prefix + 'x'.repeat(Math.max(0, n - prefix.length));
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   ok('临时目录已清理', !fs.existsSync(tmpRoot));
   ok('测试全程未写入真实 ~/.cockpit', !path.resolve(tmpRoot).startsWith(path.join(os.homedir(), '.cockpit')));
-  console.log(`\nM4a 自测结果：PASS=${pass} FAIL=${fail}，退出码 ${fail ? 1 : 0}`);
-  process.exit(fail ? 1 : 0);
+  console.log('\nM4a 自测结果：');
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   console.error('SELFTEST FAILED:', (e && e.stack) || e);

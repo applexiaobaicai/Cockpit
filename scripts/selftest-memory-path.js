@@ -14,12 +14,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-memory-path-'));
-let pass = 0;
-let fail = 0;
-function ok(name, cond, extra) {
-  if (cond) { pass += 1; console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`); }
-  else { fail += 1; console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`); }
-}
+const { ok, summary } = require('./_harness');
 // 目录树快照：目录本身也计入（空目录被新建也能发现）
 function snapshotTree(dir) {
   const out = {};
@@ -450,8 +445,7 @@ function writeJson(file, obj) {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   ok('临时目录已清理', !fs.existsSync(tmpRoot));
 
-  console.log(`\n结果：PASS=${pass} FAIL=${fail}`);
-  process.exit(fail === 0 ? 0 : 1);
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   console.error('自测异常：', e && e.stack ? e.stack : e);
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }

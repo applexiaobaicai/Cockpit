@@ -22,12 +22,7 @@ const orch = require(path.join(ROOT, 'electron/lib/orchestrator.js'));
 const LIMIT = 8000; // 与 orchestrator.js 的 MEMORY_CONTEXT_CHARS 一致（本用例只读不改该常量）
 const WINDOW_MS = 60 * 60 * 1000; // 与 orchestrator.js 的 MEMORY_DECAY_WINDOW_MS 一致（只读）
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-mem-m4c-'));
-let pass = 0;
-let fail = 0;
-function ok(name, cond, extra) {
-  if (cond) { pass += 1; console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`); }
-  else { fail += 1; console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`); }
-}
+const { ok, summary } = require('./_harness');
 const entrySize = (e) => {
   try {
     return JSON.stringify(e).length + 1;
@@ -241,8 +236,7 @@ const keysOf = (e) => Object.keys(e || {}).sort().join(',');
   ok('临时目录已清理', !fs.existsSync(tmpRoot));
   ok('测试全程未写入真实 ~/.cockpit', !path.resolve(tmpRoot).startsWith(path.join(os.homedir(), '.cockpit')));
 
-  console.log(`\n结果：PASS=${pass} FAIL=${fail}`);
-  process.exit(fail === 0 ? 0 : 1);
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   console.error('自测异常：', e && e.stack ? e.stack : e);
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }

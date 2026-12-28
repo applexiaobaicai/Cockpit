@@ -19,17 +19,7 @@ const orch = require(path.join(ROOT, 'electron/lib/orchestrator.js'));
 const skills = require(path.join(ROOT, 'electron/lib/skills.js'));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-mem-m6a-'));
-let pass = 0;
-let fail = 0;
-function ok(name, cond, extra) {
-  if (cond) {
-    pass += 1;
-    console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`);
-  } else {
-    fail += 1;
-    console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`);
-  }
-}
+const { ok, summary } = require('./_harness');
 function cleanupTmp() {
   try {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -244,9 +234,9 @@ function mkConductor(id, messages) {
     `memory/ ${mem0}→${mem1} messages.json ${bytes0.length}→${bytes1.length} mtime ${stat0.mtimeMs}→${stat1.mtimeMs}`,
   );
 
-  console.log(`\nM6-a 自测结果：PASS=${pass} FAIL=${fail}，退出码 ${fail ? 1 : 0}`);
+  console.log('\nM6-a 自测结果：');
   cleanupTmp();
-  process.exit(fail ? 1 : 0);
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   console.error('自测异常：', (e && e.stack) || e);
   cleanupTmp();

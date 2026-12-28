@@ -10,20 +10,7 @@ const ROOT = path.join(__dirname, '..');
 const SKILLS_DIR = path.join(ROOT, 'skills');
 const lib = require(path.join(ROOT, 'electron/lib/skills.js'));
 
-let pass = 0;
-let failCount = 0;
-function ok(name, cond, extra) {
-  if (cond) {
-    pass += 1;
-    console.log(`PASS  ${name}${extra ? '  [' + extra + ']' : ''}`);
-  } else {
-    failCount += 1;
-    console.log(`FAIL  ${name}${extra ? '  [' + extra + ']' : ''}`);
-  }
-}
-function eq(name, got, exp) {
-  ok(name, JSON.stringify(got) === JSON.stringify(exp), `got=${JSON.stringify(got)} exp=${JSON.stringify(exp)}`);
-}
+const { ok, eq, summary } = require('./_harness');
 
 // 7 条对所有任务全量注入的核心铁律 + 1 条受限的 design-patterns
 const ALWAYS_SKILLS = [
@@ -153,8 +140,7 @@ fs.rmSync(tmpRoot, { recursive: true, force: true });
 ok('临时目录已清理（未触碰 ~/.cockpit）', beforeCleanup && !fs.existsSync(tmpRoot), tmpRoot);
 ok('测试全程未写入真实 ~/.cockpit', !tmpRoot.startsWith(path.join(os.homedir(), '.cockpit')));
 
-console.log(`\n结果：PASS=${pass} FAIL=${failCount}`);
-if (failCount) {
+if (summary()) {
   console.log('FAIL');
   process.exit(1);
 }

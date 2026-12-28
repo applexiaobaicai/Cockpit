@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "concurrently -k -n vite,electron \"vite --port 5283\" \"wait-on tcp:5283 && cross-env VITE_DEV_SERVER_URL=http://localhost:5283 electron .\"",
     "build": "vite build",
-    "start": "electron ."
+    "start": "electron .",
+    "test": "for f in scripts/selftest-*.js; do echo \"== $f\"; node \"$f\" || exit 1; done"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

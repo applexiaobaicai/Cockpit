@@ -25,12 +25,7 @@ const llmMod = require(path.join(ROOT, 'electron/lib/llm.js'));
 llmMod.getSettings = () => null;
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-mem-m3a-'));
-let pass = 0;
-let fail = 0;
-function ok(name, cond, extra) {
-  if (cond) { pass += 1; console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`); }
-  else { fail += 1; console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`); }
-}
+const { ok, summary } = require('./_harness');
 function countFrags(block) {
   return (String(block || '').match(/\n- 碎片：/g) || []).length;
 }
@@ -282,8 +277,8 @@ function snapshotDir(dir) {
   // 收尾清理
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   ok('临时目录已清理', !fs.existsSync(tmpRoot));
-  console.log(`\nM3a 自测结果：PASS=${pass} FAIL=${fail}，退出码 ${fail ? 1 : 0}`);
-  process.exit(fail ? 1 : 0);
+  console.log('\nM3a 自测结果：');
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   console.error('SELFTEST FAILED:', (e && e.stack) || e);
