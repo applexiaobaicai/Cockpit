@@ -406,15 +406,24 @@ function writeJson(file, obj) {
   ok('每条边的两端都是已定义节点', flow.edges.every((e) => flow.nodes.some((n) => n.id === e.from) && flow.nodes.some((n) => n.id === e.to)));
   let anchors = 0;
   const bad = [];
+  const located = [];
   for (const n of flow.nodes) {
     for (const ev of n.evidence || []) {
       anchors += 1;
       const lines = fs.readFileSync(path.join(ROOT, ev.file), 'utf8').split('\n');
-      const text = lines[ev.line - 1] || '';
-      if (!text.includes(ev.hint)) bad.push(`${n.id} ${ev.file}:${ev.line}`);
+      // 符号名必须在目标文件里唯一命中 1 行（不再比对硬编码行号）
+      const hits = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i].includes(ev.symbol)) hits.push(i + 1);
+      }
+      if (hits.length !== 1) { bad.push(`${n.id} ${ev.file} symbol=${JSON.stringify(ev.symbol)} hits=${hits.length}`); continue; }
+      // 插件返回的 line 必须是检索得到的实际行号
+      if (ev.line !== hits[0]) { bad.push(`${n.id} ${ev.file}:${ev.line} 与检索行号 ${hits[0]} 不一致`); continue; }
+      located.push(`${n.id} ${ev.file}:${ev.line}`);
     }
   }
-  ok(`全部 ${anchors} 个代码锚点真实存在（文件:行号 命中预期符号）`, bad.length === 0, bad.join(' ; '));
+  ok(`全部 ${anchors} 个代码锚点可按符号名唯一定位（symbol 命中 1 行，line 为检索结果）`,
+    anchors === 29 && bad.length === 0, (bad.length ? bad.join(' ; ') : '已定位: ' + located.join(' | ')));
   ok('流程图明确列出「未记录」数据缺口（注入字符数 / 折叠时刻）',
     Array.isArray(flow.unrecorded) && flow.unrecorded.length === 2 && flow.unrecorded.join('').includes('orchestrator.js:1378'));
   ok('预算口径与 memory-store.js 常量一致（6000 字符 / 3 碎片 / 阈值 [2,5,10]）',
