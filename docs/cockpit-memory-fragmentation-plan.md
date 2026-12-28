@@ -405,14 +405,14 @@ cueScore_i = match_i × p_i × recencyBoost_i × (1 + 0.2 × linkMatch_i)
 
 ## 10. 验收标准
 
-- [ ] 任意工作/任务触发新任务，均建立带 `runId` 索引的任务记忆碎片并持久化。
-- [ ] 任务回调/用户提及/工具查询能命中并激活对应碎片；被折叠的原任务细节可重新进入模型上下文。
-- [ ] 记忆等级可被重复强调/命中提升并持久化；同一预算下高等级记忆比低等级更晚被降级/淘汰。
-- [ ] 权重按候选池归一化，淘汰顺序可预测且可观测。
-- [ ] 重启后碎片、索引、命中、等级、权重完整恢复。
-- [ ] 原始 `messages.json` 未被修改/裁剪；跨工作访问全部拒绝。
-- [ ] 单次模型请求体保持有界（大历史/大工具结果/激活块场景 ≤ 数十 KB）；缓存命中路径无全量重序列化。
-- [ ] 单元/集成测试、`node --check`、`tsc --noEmit`、`vite build` 全部通过。
+- [x] 任意工作/任务触发新任务，均建立带 `runId` 索引的任务记忆碎片并持久化。
+- [x] 任务回调/用户提及/工具查询能命中并激活对应碎片；被折叠的原任务细节可重新进入模型上下文。
+- [x] 记忆等级可被重复强调/命中提升并持久化；同一预算下高等级记忆比低等级更晚被降级/淘汰。
+- [x] 权重按候选池归一化，淘汰顺序可预测且可观测。
+- [x] 重启后碎片、索引、命中、等级、权重完整恢复。
+- [x] 原始 `messages.json` 未被修改/裁剪；跨工作访问全部拒绝。（已实现/验证：M6-a `scripts/selftest-memory-m5d.js` 第 ⑥⑦ 条 —— ⑥ `saveConductorHistory` 前后 `messages.json` 字节 `Buffer.compare === 0`（614,642 → 614,642 字节，条目数 = 输入非 system 消息数）；⑦ 长期记忆写盘后 `memory/` 目录 20,751 → 21,839 字节增长，而 `messages.json` 字节与 mtime 均不变；跨工作拒绝见 `scripts/selftest-memory-store.js:191`、`scripts/selftest-memory-m5c.js:426`（断言 `:430-432`））
+- [x] 单次模型请求体保持有界（大历史/大工具结果/激活块场景 ≤ 数十 KB）；缓存命中路径无全量重序列化。（已实现/验证：M6-a `scripts/selftest-memory-m5d.js` 第 ①–⑤ 条 —— ① 30×600KB 当前轮 + 3 碎片饱和激活块的非 system 段 33,534 字符 ≤ 48,000（阈值 = `RECENT_CONTEXT_CHARS` 32000 `electron/lib/orchestrator.js:58` + `ACTIVATION_BUDGET_CHARS` 6000 `electron/lib/memory-integration.js:24` + JSON 开销）；② system 段 14,408 字符 ≤ 16,000（`MAX_PROMPT_CHARS` `electron/lib/skills.js:33`）；③ 折叠 61 条进长期记忆后请求体 48,340 → 23,091 字符；④ 激活块恒 1,997 字符（工具结果 1KB → 600KB 不变，与工具结果长度解耦）；⑤ 二次 `buildModelContext` 返回同一 message 引用且期间 `JSON.stringify` 调用 0 次（`electron/lib/orchestrator.js:4239 MODEL_VIEW_CACHE`、`:4248 modelViewEntry`、`:4255` 缓存命中早返回、`:4283` 未命中才写缓存）。单位口径：本条的 KB 按 UTF-8 字节计，以上数值为 JSON 字符数，最大场景 48,340 字符 ≈ 70,003 字节 ≈ 68.4 KB）
+- [x] 单元/集成测试、`node --check`、`tsc --noEmit`、`vite build` 全部通过。（已验证：2026-12-28 —— 11 个 `scripts/selftest-memory-*.js` 全绿（`store` 135 / `integration` 78 / `m3` 55 / `m3b` 42 / `m4` 21 / `m4b` 30 / `m4c` 34 / `m5` 25 / `m5c` 78 / `bench` 18 / `m5d` 7 项断言，全部 exit 0）；`node --check scripts/selftest-memory-m5d.js` exit 0；`npx tsc --noEmit -p tsconfig.json` exit 0（无输出）；`npm run build`（`vite build`）exit 0，`✓ built in 36.93s`）
 
 ---
 
