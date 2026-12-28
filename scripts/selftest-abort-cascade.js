@@ -25,11 +25,10 @@ function cleanupTmp() {
     /* ignore */
   }
 }
-let pass = 0;
+const { ok: harnessOk, summary } = require('./_harness');
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
-  pass += 1;
-  console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`);
+  harnessOk(name, cond, extra);
 }
 function safeParse(s) {
   try {
@@ -427,7 +426,8 @@ function safeParse(s) {
     ok('级联中止：不产生新 run / 不 dispatch / 不唤醒', orch.runs.size === treeBefore && dispatchCalls === 0 && (C1.wakeDepth || 0) === 0 && (C2.wakeDepth || 0) === 0, `size=${orch.runs.size} dispatch=${dispatchCalls}`);
   }
 
-  console.log(`\n全部通过：${pass} 项断言`);
+  console.log('\n全部通过：');
+  summary();
 })()
   .then(() => {
     cleanupTmp();
