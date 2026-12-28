@@ -39,11 +39,12 @@ const r3 = (v) => Math.round(v * 1000) / 1000;        // ms 三位小数
 const r4 = (v) => Math.round(v * 1e4) / 1e4;          // ms/次 四位小数
 const kb = (b) => `${(b / 1024).toFixed(1)} KB`;
 
+const { ok: harnessOk } = require('./_harness');
 let pass = 0;
 let fail = 0;
 function ok(name, cond, extra) {
-  if (cond) { pass += 1; console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`); }
-  else { fail += 1; console.log(`FAIL  ${name}${extra ? ' | ' + extra : ''}`); }
+  if (cond) pass += 1; else fail += 1;
+  harnessOk(name, cond, extra);
 }
 
 // ---- 中文对齐表格（CJK 字符按 2 宽计算）----
