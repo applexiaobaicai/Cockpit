@@ -714,7 +714,7 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                           <td className="mp-mono">
                             {(n.evidence || []).map((ev: any, i: number) => (
                               <div key={i}>
-                                {ev.file}:{ev.line}
+                                {ev.file}:{ev.line} · {ev.symbol}
                               </div>
                             ))}
                           </td>

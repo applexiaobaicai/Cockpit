@@ -854,27 +854,52 @@ function buildTimeline(cid, fragmentId) {
 
 /* --------------------------------- 视图 C：流程图 --------------------------------- */
 
-// 静态调度流程图：全部节点/边都标出代码事实锚点（file:line），selftest 逐条校验锚点真实存在
+// 静态调度流程图：全部节点/边都标出代码事实锚点（file + symbol，行号由符号名检索得出），selftest 逐条校验锚点真实存在
+
+// 工程根（本文件在 plugins/memory-path/ 下）：锚点里的 file 相对工程根
+const ANCHOR_ROOT = path.join(__dirname, '..', '..');
+
+// 锚点只存 symbol（目标文件里唯一的一行代码片段）；行号每次由检索得出，目标文件上方增删行不会再让锚点失效
+function locateAnchorLines(file, symbol) {
+  try {
+    const lines = fs.readFileSync(path.join(ANCHOR_ROOT, file), 'utf8').split('\n');
+    const hits = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (symbol && lines[i].includes(symbol)) hits.push(i + 1);
+    }
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
 function flowSpec() {
   const nodes = [
-    { id: 'task', label: '新任务建碎片', detail: 'frag_<taskId>.json 落盘 + index.json 更新', evidence: [{ file: 'electron/lib/memory-store.js', line: 542, hint: 'createTaskFragment' }] },
-    { id: 'cue', label: '线索抽取（cue）', detail: '任务线索 / 用户消息线索 / 强调检测', evidence: [{ file: 'electron/lib/memory-integration.js', line: 91, hint: 'buildTaskCues' }, { file: 'electron/lib/memory-integration.js', line: 108, hint: 'buildTurnCues' }, { file: 'electron/lib/memory-integration.js', line: 129, hint: 'detectEmphasis' }] },
-    { id: 'retrieve', label: '检索 Top-K', detail: 'cueScore = match × p × recency × link 加成', evidence: [{ file: 'electron/lib/memory-store.js', line: 813, hint: 'retrieveCues' }] },
-    { id: 'screen', label: '相关性甄别', detail: 'match 阈值过滤 + 排除已激活 + 截到 maxActivations=3', evidence: [{ file: 'electron/lib/memory-integration.js', line: 317, hint: 'screened' }] },
-    { id: 'activate', label: '激活（命中）', detail: 'hitCount++ / lastHitAt / 同轮去重 / dormant→active 复活', evidence: [{ file: 'electron/lib/memory-store.js', line: 849, hint: 'activate(' }, { file: 'electron/lib/memory-store.js', line: 871, hint: 'hitCount' }, { file: 'electron/lib/memory-store.js', line: 874, hint: "'active'" }] },
-    { id: 'upgrade', label: '等级升级 L1→L5', detail: '命中/强调阈值触发，weight 随等级放大', evidence: [{ file: 'electron/lib/memory-store.js', line: 875, hint: '_recomputeLevel' }, { file: 'electron/lib/memory-store.js', line: 56, hint: 'hitLevelThresholds' }] },
-    { id: 'link', label: '共现 links', detail: '同轮多碎片互相加权（上限 1.0）', evidence: [{ file: 'electron/lib/memory-store.js', line: 648, hint: 'linkFragments' }] },
-    { id: 'audit', label: 'hits.jsonl 审计', detail: '每行一条 JSON：retrieve / activate / emphasis', evidence: [{ file: 'electron/lib/memory-store.js', line: 680, hint: '_appendHit' }, { file: 'electron/lib/memory-store.js', line: 884, hint: "'activate'" }] },
-    { id: 'block', label: '激活块拼装', detail: '≤6000 字符 · ≤3 碎片 · ≤12 条 fact', evidence: [{ file: 'electron/lib/memory-store.js', line: 948, hint: 'buildActivationBlock' }, { file: 'electron/lib/memory-store.js', line: 55, hint: 'budgetChars' }] },
-    { id: 'injectTask', label: '注入下级任务提示词', detail: '拼进 run.execPrompt（该字段不持久化）', evidence: [{ file: 'electron/lib/orchestrator.js', line: 2916, hint: 'run.execPrompt' }, { file: 'electron/lib/orchestrator.js', line: 416, hint: 'persistedRun' }] },
-    { id: 'injectTurn', label: '注入主会话请求', detail: '插在最新 user 消息前，从不写回 messages.json', evidence: [{ file: 'electron/lib/orchestrator.js', line: 1377, hint: 'activationBlock' }, { file: 'electron/lib/orchestrator.js', line: 1378, hint: '不写回' }] },
-    { id: 'recall', label: 'recall_memory（只读）', detail: '不写 hits.jsonl、不改 hitCount', evidence: [{ file: 'electron/lib/orchestrator.js', line: 2652, hint: 'recall_memory' }, { file: 'electron/lib/memory-integration.js', line: 481, hint: 'recall(opts)' }] },
-    { id: 'query', label: '只读索引查询', detail: 'queryIndex 不落盘', evidence: [{ file: 'electron/lib/memory-store.js', line: 707, hint: 'queryIndex' }] },
-    { id: 'fold', label: '回合结束折叠/衰减', detail: '半衰期衰减 + 池内归一化', evidence: [{ file: 'electron/lib/orchestrator.js', line: 1153, hint: 'runTurnEndMemory' }, { file: 'electron/lib/memory-store.js', line: 994, hint: 'decayAndNormalize' }] },
-    { id: 'archive', label: '休眠/归档', detail: 'active → dormant → archived（只降不升）', evidence: [{ file: 'electron/lib/memory-store.js', line: 994, hint: 'decayAndNormalize' }] },
-    { id: 'consolidate', label: '长期记忆融合', detail: '带 refs 的条目与碎片融合', evidence: [{ file: 'electron/lib/memory-store.js', line: 1074, hint: 'consolidate' }] },
-    { id: 'budget', label: '预算淘汰 + 落盘', detail: '按归一化权重降级/淘汰，写 memory.json', evidence: [{ file: 'electron/lib/orchestrator.js', line: 1205, hint: 'applyMemoryBudget' }, { file: 'electron/lib/orchestrator.js', line: 724, hint: 'memory.json' }] },
+    { id: 'task', label: '新任务建碎片', detail: 'frag_<taskId>.json 落盘 + index.json 更新', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'createTaskFragment(run, info) {', hint: 'createTaskFragment' }] },
+    { id: 'cue', label: '线索抽取（cue）', detail: '任务线索 / 用户消息线索 / 强调检测', evidence: [{ file: 'electron/lib/memory-integration.js', symbol: 'function buildTaskCues(run) {', hint: 'buildTaskCues' }, { file: 'electron/lib/memory-integration.js', symbol: 'function buildTurnCues(msg) {', hint: 'buildTurnCues' }, { file: 'electron/lib/memory-integration.js', symbol: 'function detectEmphasis(msg, keywords) {', hint: 'detectEmphasis' }] },
+    { id: 'retrieve', label: '检索 Top-K', detail: 'cueScore = match × p × recency × link 加成', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'retrieveCues(cues, options) {', hint: 'retrieveCues' }] },
+    { id: 'screen', label: '相关性甄别', detail: 'match 阈值过滤 + 排除已激活 + 截到 maxActivations=3', evidence: [{ file: 'electron/lib/memory-integration.js', symbol: 'const screened = hits', hint: 'screened' }] },
+    { id: 'activate', label: '激活（命中）', detail: 'hitCount++ / lastHitAt / 同轮去重 / dormant→active 复活', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'activate(ids, options) {', hint: 'activate(' }, { file: 'electron/lib/memory-store.js', symbol: 'frag.stats.hitCount = num(frag.stats.hitCount, 0) + 1;', hint: 'hitCount' }, { file: 'electron/lib/memory-store.js', symbol: "if (frag.stats.status === 'dormant' || frag.stats.status === 'archived') frag.stats.status = 'active';", hint: "'active'" }] },
+    { id: 'upgrade', label: '等级升级 L1→L5', detail: '命中/强调阈值触发，weight 随等级放大', evidence: [{ file: 'electron/lib/memory-store.js', symbol: '_recomputeLevel(frag, now) {', hint: '_recomputeLevel' }, { file: 'electron/lib/memory-store.js', symbol: 'hitLevelThresholds: [2, 5, 10], // 命中升级阈值', hint: 'hitLevelThresholds' }] },
+    { id: 'link', label: '共现 links', detail: '同轮多碎片互相加权（上限 1.0）', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'linkFragments(fromId, toId, relation, weight) {', hint: 'linkFragments' }] },
+    { id: 'audit', label: 'hits.jsonl 审计', detail: '每行一条 JSON：retrieve / activate / emphasis', evidence: [{ file: 'electron/lib/memory-store.js', symbol: '_appendHit(event) {', hint: '_appendHit' }, { file: 'electron/lib/memory-store.js', symbol: "this._appendHit({ type: 'activate', fragmentId: frag.id, taskId: frag.taskId, cue: o.cue != null ? o.cue : (item.meta.cue", hint: "'activate'" }] },
+    { id: 'block', label: '激活块拼装', detail: '≤6000 字符 · ≤3 碎片 · ≤12 条 fact', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'buildActivationBlock(activated, options) {', hint: 'buildActivationBlock' }, { file: 'electron/lib/memory-store.js', symbol: 'budgetChars: 6000,     // 激活块预算', hint: 'budgetChars' }] },
+    { id: 'injectTask', label: '注入下级任务提示词', detail: '拼进 run.execPrompt（该字段不持久化）', evidence: [{ file: 'electron/lib/orchestrator.js', symbol: 'run.execPrompt =', hint: 'run.execPrompt' }, { file: 'electron/lib/orchestrator.js', symbol: 'persistedRun(r) {', hint: 'persistedRun' }] },
+    { id: 'injectTurn', label: '注入主会话请求', detail: '插在最新 user 消息前，从不写回 messages.json', evidence: [{ file: 'electron/lib/orchestrator.js', symbol: 'if (activationBlock) {', hint: 'activationBlock' }, { file: 'electron/lib/orchestrator.js', symbol: '// 激活块按文档 §5 插在触发本次回复的最新 user 消息之前；只在请求里存在，不写回 messages.json', hint: '不写回' }] },
+    { id: 'recall', label: 'recall_memory（只读）', detail: '不写 hits.jsonl、不改 hitCount', evidence: [{ file: 'electron/lib/orchestrator.js', symbol: 'case "recall_memory": {', hint: 'recall_memory' }, { file: 'electron/lib/memory-integration.js', symbol: 'recall(opts) {', hint: 'recall(opts)' }] },
+    { id: 'query', label: '只读索引查询', detail: 'queryIndex 不落盘', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'queryIndex(query) {', hint: 'queryIndex' }] },
+    { id: 'fold', label: '回合结束折叠/衰减', detail: '半衰期衰减 + 池内归一化', evidence: [{ file: 'electron/lib/orchestrator.js', symbol: 'runTurnEndMemory(c) {', hint: 'runTurnEndMemory' }, { file: 'electron/lib/memory-store.js', symbol: 'decayAndNormalize(now) {', hint: 'decayAndNormalize' }] },
+    { id: 'archive', label: '休眠/归档', detail: 'active → dormant → archived（只降不升）', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'decayAndNormalize(now) {', hint: 'decayAndNormalize' }] },
+    { id: 'consolidate', label: '长期记忆融合', detail: '带 refs 的条目与碎片融合', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'consolidate(memoryEntries, options) {', hint: 'consolidate' }] },
+    { id: 'budget', label: '预算淘汰 + 落盘', detail: '按归一化权重降级/淘汰，写 memory.json', evidence: [{ file: 'electron/lib/orchestrator.js', symbol: 'applyMemoryBudget(c) {', hint: 'applyMemoryBudget' }, { file: 'electron/lib/orchestrator.js', symbol: "return path.join(this.conductorDir(id), 'memory.json');", hint: 'memory.json' }] },
   ];
+  // 证据锚点：symbol → 检索得到的实际行号（唯一命中才算定位成功，否则 line=null）
+  for (const n of nodes) {
+    n.evidence = (n.evidence || []).map((ev) => {
+      const hits = locateAnchorLines(ev.file, ev.symbol);
+      return { file: ev.file, symbol: ev.symbol, line: hits.length === 1 ? hits[0] : null, hint: ev.hint };
+    });
+  }
   const edges = [
     { from: 'task', to: 'cue', label: '任务标题/项目作线索' },
     { from: 'cue', to: 'retrieve' },
