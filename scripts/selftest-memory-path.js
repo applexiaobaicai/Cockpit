@@ -425,6 +425,15 @@ function writeJson(file, obj) {
   ok('预算口径与 memory-store.js 常量一致（6000 字符 / 3 碎片 / 阈值 [2,5,10]）',
     flow.budget.activationBudgetChars === 6000 && flow.budget.maxActivatedFragments === 3 &&
     JSON.stringify(flow.budget.hitLevelThresholds) === '[2,5,10]');
+  const memDefaults = require(path.join(ROOT, 'electron/lib/memory-store.js')).DEFAULT_OPTS;
+  const probeCtx = plugins.makeCtx({ id: 'memory-path' }).ctx;
+  ok('ctx.memoryConstants() = 宿主 memory-store.DEFAULT_OPTS（单一真值，插件不再自持副本）',
+    probeCtx.memoryConstants().budgetChars === memDefaults.budgetChars &&
+    probeCtx.memoryConstants().maxActivations === memDefaults.maxActivations &&
+    JSON.stringify(probeCtx.memoryConstants().hitLevelThresholds) === JSON.stringify(memDefaults.hitLevelThresholds));
+  ok('ctx.orchestratorRoot() 给绝对路径 + ctx.usageFormat 给 [usage] 行标签/产出字段',
+    typeof probeCtx.orchestratorRoot === 'function' && path.isAbsolute(probeCtx.orchestratorRoot()) &&
+    !!probeCtx.usageFormat && probeCtx.usageFormat.tag === 'usage' && probeCtx.usageFormat.outputField === 'output');
 
   // ================= 7. 只读校验 =================
   console.log('\n=== 7. 只读校验（fixture 目录树逐项不变）===');

@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const memoryStore = require('./memory-store');
+const usageFormat = require('./usage').USAGE_LOG_FORMAT;
 
 /**
  * Cockpit 插件机制
@@ -31,7 +33,10 @@ const os = require('os');
  *   sendToConductor(text),
  *   dispatch(opts),
  *   runs(conductorId?),      // 运行记录（含 usage）
- *   usageSummary(conductorId?) // 用量汇总
+ *   usageSummary(conductorId?), // 用量汇总
+ *   orchestratorRoot(),     // 编排器数据根（宿主唯一真值，勿硬编码 ~/.cockpit/orchestrator）
+ *   memoryConstants(),      // 记忆口径常量 { budgetChars, maxActivations, hitLevelThresholds }
+ *   usageFormat             // 运行日志 [usage] 行格式 { tag, outputField }
  * }
  */
 
@@ -234,6 +239,19 @@ class PluginManager {
         if (!this.orchestrator || typeof this.orchestrator.usageSummary !== 'function') return null;
         return this.orchestrator.usageSummary(conductorId);
       },
+      // 编排器数据根（宿主唯一真值：orchestrator.root；插件勿硬编码 ~/.cockpit/orchestrator）
+      orchestratorRoot: () => {
+        const root = this.orchestrator && this.orchestrator.root;
+        return root || path.join(os.homedir(), '.cockpit', 'orchestrator');
+      },
+      // 记忆口径常量（唯一真值：electron/lib/memory-store.js DEFAULT_OPTS）
+      memoryConstants: () => ({
+        budgetChars: memoryStore.DEFAULT_OPTS.budgetChars,
+        maxActivations: memoryStore.DEFAULT_OPTS.maxActivations,
+        hitLevelThresholds: memoryStore.DEFAULT_OPTS.hitLevelThresholds.slice(),
+      }),
+      // 运行日志 [usage] 行格式（唯一真值：electron/lib/usage.js USAGE_LOG_FORMAT）
+      usageFormat: { ...usageFormat },
     };
     return { ctx, handlers };
   }

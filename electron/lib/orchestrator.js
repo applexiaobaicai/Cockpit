@@ -3060,8 +3060,9 @@ class Orchestrator extends EventEmitter {
         steps.push({ tokens, raw: resp.usage || { estimated: true }, cost: providerCost(resp.usage) });
         run.usage = usageParser.summarizeSteps(steps);
         this.emitRun(run);
+        const usageFmt = usageParser.USAGE_LOG_FORMAT;
         log(
-          `[usage] step=${iter} input=${tokens.input} output=${tokens.output} reasoning=${tokens.reasoning} cacheRead=${tokens.cacheRead} cacheWrite=${tokens.cacheWrite} total=${tokens.total}`,
+          `[${usageFmt.tag}] step=${iter} input=${tokens.input} ${usageFmt.outputField}=${tokens.output} reasoning=${tokens.reasoning} cacheRead=${tokens.cacheRead} cacheWrite=${tokens.cacheWrite} total=${tokens.total}`,
         );
         const toolCalls = Array.isArray(resp.toolCalls) ? resp.toolCalls : [];
         if (toolCalls.length) {

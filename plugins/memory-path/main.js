@@ -23,19 +23,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-// 与 memory-store.js:55,56 的口径常量（只读引用，不改核心）
-const ACTIVATION_BUDGET_CHARS = 6000;
-const MAX_ACTIVATED_FRAGMENTS = 3;
-const HIT_LEVEL_THRESHOLDS = [2, 5, 10]; // memory-store.js:56 hitLevelThresholds
+// 与 memory-store.js:55,56 的口径常量（下列是缺省值；真值由宿主经 ctx.memoryConstants() 下发）
+let ACTIVATION_BUDGET_CHARS = 6000;
+let MAX_ACTIVATED_FRAGMENTS = 3;
+let HIT_LEVEL_THRESHOLDS = [2, 5, 10]; // memory-store.js:56 hitLevelThresholds
 
 const MAX_HITS_BYTES = 16 * 1024 * 1024; // 单份 hits.jsonl 读取上限（超出只读尾部并标 truncated）
 const MAX_MSG_BYTES = 640 * 1024 * 1024; // messages.json 扫描上限（超出直接跳过并说明）
 const MSG_CHUNK = 4 * 1024 * 1024;
 const MSG_OVERLAP = 512 * 1024;
 
+let HOST_ORCH_ROOT = ''; // 宿主经 ctx.orchestratorRoot() 注入（缺省仍回退 ~/.cockpit/orchestrator）
+
 function orchRoot() {
   const env = String(process.env.COCKPIT_ORCHESTRATOR_ROOT || '').trim();
-  return env || path.join(os.homedir(), '.cockpit', 'orchestrator');
+  return env || HOST_ORCH_ROOT || path.join(os.homedir(), '.cockpit', 'orchestrator');
 }
 
 function conductorsDir() {
@@ -1213,6 +1215,14 @@ function summariseConductor(id, name) {
 }
 
 module.exports.activate = function activate(ctx) {
+  // 宿主下发的数据根 / 记忆口径常量（缺省则沿用本文件默认值）
+  const hostRoot = ctx && typeof ctx.orchestratorRoot === 'function' ? ctx.orchestratorRoot() : '';
+  if (hostRoot) HOST_ORCH_ROOT = String(hostRoot);
+  const mc = (ctx && typeof ctx.memoryConstants === 'function' && ctx.memoryConstants()) || {};
+  if (mc.budgetChars != null && Number.isFinite(Number(mc.budgetChars))) ACTIVATION_BUDGET_CHARS = Number(mc.budgetChars);
+  if (mc.maxActivations != null && Number.isFinite(Number(mc.maxActivations))) MAX_ACTIVATED_FRAGMENTS = Number(mc.maxActivations);
+  if (Array.isArray(mc.hitLevelThresholds)) HIT_LEVEL_THRESHOLDS = mc.hitLevelThresholds.slice();
+
   ctx.log('memory-path 插件已加载（只读）');
 
   // 概览：所有工作 + 各工作数据量（缺失一律 null，不编造）

@@ -14,7 +14,7 @@
  *     conductorId, at,
  *   }
  *
- * 口径（唯一数据源：运行日志里带时间戳的 [usage] 行，写入点 electron/lib/orchestrator.js:2244 加时间戳、:2357 输出 [usage] 行）：
+ * 口径（唯一数据源：运行日志里带时间戳的 [usage] 行，写入点 electron/lib/orchestrator.js 的 [usage] 日志行；标签/字段名由宿主经 ctx.usageFormat 下发）：
  *   [2026-12-24T06:07:46.752Z] [usage] step=1 input=40531 output=276 reasoning=87 cacheRead=0 cacheWrite=0 total=40807
  * - tokens/s 按 **output**（模型每秒产出的 token）计：窗口内 output 之和 / 窗口秒数；
  *   total 含 input/cache 读取（上下文灌入），不等于"产出"，故不采用。
@@ -40,11 +40,12 @@ const MAX_FIRST_READ = 2 * 1024 * 1024; // 首次打开日志最多回读尾部 
 const MAX_READ_PER_CALL = 4 * 1024 * 1024; // 单次调用最多读取字节数
 const READ_CHUNK = 256 * 1024;
 
-// 行首锚定：仅匹配 appendRunLog 写入的 "[<ISO 时间戳>] [usage] ..." 行；
+// 行首锚定：仅匹配 appendRunLog 写入的 "[<ISO 时间戳>] [<usageFormat.tag>] ..." 行；
 // 不会误命中工具结果/JSON 行里出现的 "[usage]" 字样（那些行以 "[<ISO>] [tool-result]" 或 "{" 开头）。
-const USAGE_LINE_RE = /^\[([^\]]{10,40})\]\s+\[usage\]\s+(.*)$/;
+// 标签与产出字段名的真值由宿主经 ctx.usageFormat 下发（activate 时按它重建下面两个正则，缺省用默认值）。
+let USAGE_LINE_RE = /^\[([^\]]{10,40})\]\s+\[usage\]\s+(.*)$/;
 const STEP_RE = /\bstep=\d+/;
-const OUTPUT_RE = /\boutput=(-?\d+(?:\.\d+)?)/;
+let OUTPUT_RE = /\boutput=(-?\d+(?:\.\d+)?)/;
 
 /** logPath -> { ino, offset, skipHead, events: [{ ts, output }], seenSize, seenMtime } */
 const logCache = new Map();
@@ -183,9 +184,11 @@ function lastEventAt(events) {
   return last;
 }
 
-// 工作根目录：默认 ~/.cockpit/orchestrator（orchestrator.js:113-114；main.js:648-654 初始化未传 root）
+// 工作根目录：由宿主 ctx.orchestratorRoot() 注入（缺省回退 ~/.cockpit/orchestrator）
+let HOST_ORCH_ROOT = '';
+
 function defaultOrchRoot() {
-  return path.join(os.homedir(), '.cockpit', 'orchestrator');
+  return HOST_ORCH_ROOT || path.join(os.homedir(), '.cockpit', 'orchestrator');
 }
 
 function readActiveConductorId() {
@@ -346,6 +349,14 @@ function buildResult(payload, runsOf) {
 }
 
 module.exports.activate = function activate(ctx) {
+  // 宿主下发的数据根 / [usage] 行格式（缺省则沿用本文件默认值）
+  const hostRoot = ctx && typeof ctx.orchestratorRoot === 'function' ? ctx.orchestratorRoot() : '';
+  if (hostRoot) HOST_ORCH_ROOT = String(hostRoot);
+  const fmt = (ctx && ctx.usageFormat) || {};
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  USAGE_LINE_RE = new RegExp('^\\[([^\\]]{10,40})\\]\\s+\\[' + esc(fmt.tag || 'usage') + '\\]\\s+(.*)$');
+  OUTPUT_RE = new RegExp('\\b' + esc(fmt.outputField || 'output') + '=(-?\\d+(?:\\.\\d+)?)');
+
   const runsOf = (conductorId) => {
     try {
       const list = ctx && typeof ctx.runs === 'function' ? ctx.runs(conductorId) : [];

@@ -25,6 +25,13 @@ const fs = require('fs');
  * - 通用:     type=usage / token_usage 或 part.type=step-finish 且带 tokens/usage
  */
 
+// 运行日志里 [usage] 行的格式唯一真值：写入点 electron/lib/orchestrator.js 的 [usage] 日志行；
+// 读取方（插件）经 ctx.usageFormat 取这份格式，勿各自硬编码标签/字段名。
+const USAGE_LOG_FORMAT = {
+  tag: 'usage', // 行内方括号标签
+  outputField: 'output', // 产出 token 的字段名（tokens/s 口径按它统计）
+};
+
 function toNum(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -283,4 +290,5 @@ module.exports = {
   summarizeSteps,
   summarizeUsage,
   normalizeTokens,
+  USAGE_LOG_FORMAT,
 };
