@@ -31,11 +31,10 @@ function cleanupTmp() {
     /* ignore */
   }
 }
-let pass = 0;
+const { ok: harnessOk, summary } = require('./_harness');
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
-  pass += 1;
-  console.log(`PASS  ${name}${extra ? ' | ' + extra : ''}`);
+  harnessOk(name, cond, extra);
 }
 function countFrags(block) {
   return (String(block || '').match(/- 碎片：/g) || []).length;
@@ -406,9 +405,9 @@ function readFrag(conductorDir, fragId) {
   ok('端到端：发给模型的上下文出现原决策（保留旧接口兼容层）', sentFlat.includes('保留旧接口兼容层'));
   ok('端到端：折叠的原约束也在请求内，且激活块 ≤6000 字符语义不变', sentFlat.includes('legacy-pay') && !!actFoldMsg && actFoldMsg.content.length <= 6000, actFoldMsg ? `actLen=${actFoldMsg.content.length}` : 'no-activation-block');
 
-  console.log(`\n全部通过：${pass} 项断言 PASS，退出码 0`);
+  console.log('\n全部通过：');
   cleanupTmp();
-  process.exit(0);
+  process.exit(summary() ? 1 : 0);
 })().catch((e) => {
   cleanupTmp();
   console.error('SELFTEST FAILED:', (e && e.stack) || e);
