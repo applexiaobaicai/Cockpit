@@ -1887,10 +1887,9 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     }
   };
 
-  // 点击二级会话 tab = 继续工作
+  // 点击二级会话 tab = 仅切换/查看该会话（不派发执行；执行必须在任务卡上点「继续会话」按钮）
   const continueSubTab = (cid: string, sub: SubTab) => {
     mergeSubTab(cid, sub);
-    void dispatchContinue(cid, sub);
   };
 
   // 任务看板任务卡的「继续会话」：写入该任务所属工作(conductorId)的二级分组，并复用该任务 sessionId 的 Agent 续跑
@@ -2001,7 +2000,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                 role="tab"
                 aria-selected={isActive}
                 className={'orch-sub-tab' + (isActive ? ' active' : '')}
-                title={`继续该会话：${sub.title}（Agent 复用原会话）`}
+                title={`切换查看该会话：${sub.title}（不会触发执行）`}
                 onClick={() => continueSubTab(cid, sub)}
               >
                 <span className={'dot ' + (subRunning ? 'run' : 'stop')} />
