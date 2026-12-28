@@ -808,7 +808,7 @@ export default function App() {
           <button
             className={'btn small' + (mainView === 'plugins' ? ' primary' : '')}
             onClick={() => setMainView('plugins')}
-            title="插件中心：定时任务、免费模型羊毛等可插拔扩展"
+            title="插件中心：可插拔扩展（启用/停用插件、查看插件面板）"
           >插件</button>
           <button
             className={'btn small' + (mainView === 'skills' ? ' primary' : '')}
@@ -854,7 +854,7 @@ export default function App() {
         <div className="topbar">
           <div style={{ overflow: 'hidden', minWidth: 0 }}>
             <div className="title">{mainView === 'conductor' ? '总控台 · 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || 'Cockpit')}</div>
-            <div className="path">{mainView === 'conductor' ? '多个工作并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 定时任务 / 免费模型羊毛' : mainView === 'skills' ? '核心与工作私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
+            <div className="path">{mainView === 'conductor' ? '多个工作并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 启用/停用与面板' : mainView === 'skills' ? '核心与工作私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
           </div>
           <div className="spacer" />
           {detail && (

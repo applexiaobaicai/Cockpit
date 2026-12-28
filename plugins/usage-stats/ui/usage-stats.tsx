@@ -124,48 +124,48 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
       <div className="usage-head">
         <div>
           <div className="usage-sec-title">用量统计</div>
-          <div className="muted">
+          <div className="usage-muted">
             任务运行日志解析：上下文占用、缓存命中率与 token 明细（口径见 usage.js）。
           </div>
         </div>
-        <div className="spacer" />
-        <button className="btn small" onClick={() => load()} disabled={loading}>
+        <div className="usage-spacer" />
+        <button className="usage-btn small" onClick={() => load()} disabled={loading}>
           {loading ? '刷新中…' : '刷新'}
         </button>
       </div>
 
-      {err && <div className="orch-err">读取失败：{err}（请确认 usage-stats 插件已启用）</div>}
+      {err && <div className="usage-err">读取失败：{err}（请确认 usage-stats 插件已启用）</div>}
 
       {s && (
         <>
           <div className="usage-cards">
             <div className="usage-card">
-              <div className="muted">整体缓存命中率</div>
+              <div className="usage-muted">整体缓存命中率</div>
               <div className="usage-card-val">{fmtPct(s.cacheHitRate)}</div>
-              <div className="muted mono">
+              <div className="usage-muted usage-mono">
                 输入缓存（缓存读） {fmtTokens(s.cacheRead)}
               </div>
-              <div className="muted mono">
+              <div className="usage-muted usage-mono">
                 输出缓存（缓存写） {fmtTokens(s.cacheWrite)}
               </div>
-              <div className="muted mono">
+              <div className="usage-muted usage-mono">
                 输入 {fmtTokens(s.input)}
               </div>
             </div>
             <div className="usage-card">
-              <div className="muted">上下文 tokens（累计）</div>
+              <div className="usage-muted">上下文 tokens（累计）</div>
               <div className="usage-card-val">{fmtTokens(s.contextTokens)}</div>
-              <div className="muted mono">
+              <div className="usage-muted usage-mono">
                 最近一次 {fmtTokens(s.latestContextTokens)} · 总计 {fmtTokens(s.total)}
                 {fmtCost(s.cost) ? ` · ${fmtCost(s.cost)}` : ''}
               </div>
             </div>
             <div className="usage-card">
-              <div className="muted">Runs 覆盖</div>
+              <div className="usage-muted">Runs 覆盖</div>
               <div className="usage-card-val">
                 {s.runsWithUsage}/{s.runs}
               </div>
-              <div className="muted mono">
+              <div className="usage-muted usage-mono">
                 {s.steps} 步 · 输出 {fmtTokens(s.output)} · 推理 {fmtTokens(s.reasoning)}
               </div>
             </div>
@@ -173,22 +173,22 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
 
           <div className="usage-runs-head">
             <div className="usage-sec-title">按运行明细</div>
-            <div className="spacer" />
-            <span className="muted">有用量 {withUsage.length} / {runs.length}</span>
+            <div className="usage-spacer" />
+            <span className="usage-muted">有用量 {withUsage.length} / {runs.length}</span>
           </div>
           <div className="usage-run-list">
-            {runs.length === 0 && <div className="muted" style={{ padding: 8 }}>暂无运行记录。</div>}
+            {runs.length === 0 && <div className="usage-muted" style={{ padding: 8 }}>暂无运行记录。</div>}
             {runs.map((r) => (
               <div key={r.id} className={'usage-run-row' + (r.usage ? '' : ' no-usage')}>
                 <div className="usage-run-head">
-                  <span className="pill">{STATUS_LABEL[r.status] || r.status || '-'}</span>
+                  <span className="usage-pill">{STATUS_LABEL[r.status] || r.status || '-'}</span>
                   <span className="usage-run-title">{r.title || r.id}</span>
-                  <span className="pill">{r.tool || 'opencode'}</span>
-                  <div className="spacer" />
-                  <span className="muted mono">{r.conductorId || 'conductor'}</span>
+                  <span className="usage-pill">{r.tool || 'opencode'}</span>
+                  <div className="usage-spacer" />
+                  <span className="usage-muted usage-mono">{r.conductorId || 'conductor'}</span>
                 </div>
                 {r.usage ? (
-                  <div className="orch-usage" title={`${r.id}\n${r.project || ''}`}>
+                  <div className="usage-metrics" title={`${r.id}\n${r.project || ''}`}>
                     <span className="usage-chip">
                       缓存命中 <b>{fmtPct(r.usage.cacheHitRate)}</b>
                     </span>
@@ -201,13 +201,13 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
                     <span className="usage-chip">
                       上下文 <b>{fmtTokens(r.usage.contextTokens)}</b>
                     </span>
-                    <span className="muted">
+                    <span className="usage-muted">
                       {r.usage.steps} 步 · 总计 {fmtTokens(r.usage.total)}
                       {fmtCost(r.usage.cost) ? ` · ${fmtCost(r.usage.cost)}` : ''}
                     </span>
                   </div>
                 ) : (
-                  <div className="orch-usage muted">
+                  <div className="usage-metrics usage-muted">
                     {r.status === 'running' ? '用量统计中…（结束时解析日志）' : '暂无用量数据（日志无 usage 事件）'}
                   </div>
                 )}
@@ -216,7 +216,7 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
           </div>
         </>
       )}
-      {!s && !err && !loading && <div className="empty">暂无用量汇总。</div>}
+      {!s && !err && !loading && <div className="usage-empty">暂无用量汇总。</div>}
     </div>
   );
 }

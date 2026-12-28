@@ -178,16 +178,16 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
     }
   };
 
-  if (loading && !state) return <div className="muted" style={{ padding: 16 }}>读取定时任务状态…</div>;
+  if (loading && !state) return <div className="sched-muted" style={{ padding: 16 }}>读取定时任务状态…</div>;
   if (err) {
     return (
-      <div className="card">
-        <div className="orch-err">定时任务插件出错：{err}</div>
-        <button className="btn" onClick={() => load()}>重试</button>
+      <div className="sched-card">
+        <div className="sched-err">定时任务插件出错：{err}</div>
+        <button className="sched-btn" onClick={() => load()}>重试</button>
       </div>
     );
   }
-  if (!state) return <div className="empty">暂无定时任务数据</div>;
+  if (!state) return <div className="sched-empty">暂无定时任务数据</div>;
 
   const jobs = state.jobs || [];
   const runs = (state.runs || []).filter((r) => filterJob === 'all' || r.jobId === filterJob);
@@ -199,30 +199,30 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
       <div className="sched-head">
         <div>
           <div className="sched-title">定时任务</div>
-          <div className="muted">
+          <div className="sched-muted">
             统一调度：定时生成工作任务 / 薅免费模型羊毛 · 免费模型自动发现 {state.freeTargets?.total || 0} 个（可用{' '}
             {state.freeTargets?.available ?? state.freeTargets?.total ?? 0} 个） · 已启用定时 {enabledCount} 个 · 正在执行 {runningCount} 个
           </div>
         </div>
-        <div className="spacer" />
-        <button className="btn small" onClick={() => call('refreshTargets')} title="重新扫描可用的免费模型">
+        <div className="sched-spacer" />
+        <button className="sched-btn small" onClick={() => call('refreshTargets')} title="重新扫描可用的免费模型">
           刷新免费模型
         </button>
-        <button className="btn small" onClick={() => load()}>刷新</button>
-        <button className="btn small primary" onClick={() => setAdding((v) => !v)}>
+        <button className="sched-btn small" onClick={() => load()}>刷新</button>
+        <button className="sched-btn small primary" onClick={() => setAdding((v) => !v)}>
           {adding ? '取消新建' : '＋ 新建定时任务'}
         </button>
       </div>
 
       {adding && (
-        <div className="card sched-add">
+        <div className="sched-card sched-add">
           <h3>新建定时任务</h3>
-          <div className="grid2">
-            <label className="field">
+          <div className="sched-grid2">
+            <label className="sched-field">
               <span>任务名称</span>
               <input value={newJob.name} placeholder="例如：每日工作巡检 / 薅免费模型羊毛" onChange={(e) => setNewJob((j) => ({ ...j, name: e.target.value }))} />
             </label>
-            <label className="field">
+            <label className="sched-field">
               <span>任务类型</span>
               <select value={newJob.type} onChange={(e) => setNewJob((j) => ({ ...j, type: e.target.value }))}>
                 <option value="conductor-task">工作任务（生成任务交给工作）</option>
@@ -230,8 +230,8 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
               </select>
             </label>
           </div>
-          <div className="grid2">
-            <label className="field">
+          <div className="sched-grid2">
+            <label className="sched-field">
               <span>调度方式</span>
               <select value={newJob.scheduleMode} onChange={(e) => setNewJob((j) => ({ ...j, scheduleMode: e.target.value as any }))}>
                 <option value="manual">不定时（仅手动触发）</option>
@@ -239,13 +239,13 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
               </select>
             </label>
             {newJob.scheduleMode === 'interval' && (
-              <label className="field">
+              <label className="sched-field">
                 <span>间隔（分钟）</span>
                 <input type="number" min={1} value={newJob.intervalMin} onChange={(e) => setNewJob((j) => ({ ...j, intervalMin: Number(e.target.value) || 1 }))} />
               </label>
             )}
           </div>
-          <label className="field">
+          <label className="sched-field">
             <span>{newJob.type === 'free-model-farm' ? '发送给免费模型的提示词' : '要交给工作的任务内容'}</span>
             <textarea
               value={newJob.prompt}
@@ -253,7 +253,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
               onChange={(e) => setNewJob((j) => ({ ...j, prompt: e.target.value }))}
             />
           </label>
-          <button className="btn primary" onClick={createJob}>创建任务</button>
+          <button className="sched-btn primary" onClick={createJob}>创建任务</button>
         </div>
       )}
 
@@ -262,18 +262,18 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
           <div key={j.id} className={'sched-job' + (j.running ? ' running' : '')}>
             <div className="sched-job-head">
               <span className="sched-job-name">{j.name}</span>
-              <span className="pill">{j.type === 'free-model-farm' ? '免费模型羊毛' : '工作任务'}</span>
+              <span className="sched-pill">{j.type === 'free-model-farm' ? '免费模型羊毛' : '工作任务'}</span>
               {j.type === 'free-model-farm' && (
-                <span className="pill">
+                <span className="sched-pill">
                   可用 {state.freeTargets?.available ?? state.freeTargets?.total ?? 0} / 共 {state.freeTargets?.total || 0}
                 </span>
               )}
-              {j.running && <span className="pill run">执行中…</span>}
-              <div className="spacer" />
-              <button className="btn small primary" disabled={!!j.running || !!busy[j.id]} onClick={() => runJob(j.id)}>
+              {j.running && <span className="sched-pill run">执行中…</span>}
+              <div className="sched-spacer" />
+              <button className="sched-btn small primary" disabled={!!j.running || !!busy[j.id]} onClick={() => runJob(j.id)}>
                 {j.running || busy[j.id] ? '执行中…' : '立即执行'}
               </button>
-              <button className="btn small danger" onClick={() => deleteJob(j.id)} title="删除任务">删除</button>
+              <button className="sched-btn small danger" onClick={() => deleteJob(j.id)} title="删除任务">删除</button>
             </div>
 
             <div className="sched-job-controls">
@@ -328,14 +328,14 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
                 <div className="sched-targets-label">自动发现免费模型：</div>
                 <div className="sched-target-chips">
                   {(state.freeTargets?.preview || []).slice(0, 10).map((t) => (
-                    <span key={t.providerId + '/' + t.model} className="sched-chip mono" title={t.providerId + '/' + t.model}>
+                    <span key={t.providerId + '/' + t.model} className="sched-chip sched-mono" title={t.providerId + '/' + t.model}>
                       {t.model}
                     </span>
                   ))}
-                  {(state.freeTargets?.total || 0) > 10 && <span className="muted">等 {state.freeTargets.total} 个</span>}
-                  {(state.freeTargets?.total || 0) === 0 && <span className="muted">未发现可用免费模型（检查供应商配置）</span>}
+                  {(state.freeTargets?.total || 0) > 10 && <span className="sched-muted">等 {state.freeTargets.total} 个</span>}
+                  {(state.freeTargets?.total || 0) === 0 && <span className="sched-muted">未发现可用免费模型（检查供应商配置）</span>}
                   {(state.freeTargets?.cooling || 0) > 0 && (
-                    <span className="muted">· 冷却中 {state.freeTargets.cooling} 个（失败/限流自动跳过）</span>
+                    <span className="sched-muted">· 冷却中 {state.freeTargets.cooling} 个（失败/限流自动跳过）</span>
                   )}
                 </div>
               </div>
@@ -354,7 +354,7 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
               </div>
             )}
 
-            <div className="sched-job-meta muted">
+            <div className="sched-job-meta sched-muted">
               {j.scheduleMode === 'interval'
                 ? j.enabled
                   ? `自动执行已启用 · 下次约 ${fmtTime(j.nextRunAt)}`
@@ -365,33 +365,33 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
             </div>
           </div>
         ))}
-        {jobs.length === 0 && <div className="empty">还没有定时任务，点击右上角「新建定时任务」。</div>}
+        {jobs.length === 0 && <div className="sched-empty">还没有定时任务，点击右上角「新建定时任务」。</div>}
       </div>
 
       <div className="sched-runs-head">
         <div className="sched-title">执行结果</div>
-        <div className="spacer" />
+        <div className="sched-spacer" />
         <select value={filterJob} onChange={(e) => setFilterJob(e.target.value)} title="按任务筛选">
           <option value="all">全部任务</option>
           {jobs.map((j) => (
             <option key={j.id} value={j.id}>{j.name}</option>
           ))}
         </select>
-        <button className="btn small" onClick={clearRuns}>清空记录</button>
+        <button className="sched-btn small" onClick={clearRuns}>清空记录</button>
       </div>
 
       <div className="sched-runs">
-        {runs.length === 0 && <div className="muted" style={{ padding: 10 }}>暂无执行记录。</div>}
+        {runs.length === 0 && <div className="sched-muted" style={{ padding: 10 }}>暂无执行记录。</div>}
         {runs.map((r) => (
           <div key={r.id} className={'sched-run status-' + r.status}>
             <div className="sched-run-head">
-              <span className={'pill ' + statusClass(r.status)}>{STATUS_LABEL[r.status] || r.status}</span>
+              <span className={'sched-pill ' + statusClass(r.status)}>{STATUS_LABEL[r.status] || r.status}</span>
               <span className="sched-run-job">{r.jobName}</span>
-              <span className="pill">{r.triggeredBy === 'schedule' ? '定时触发' : '手动触发'}</span>
-              <span className="muted">{fmtTime(r.startedAt)}</span>
-              <span className="muted">{fmtDur((r.endedAt || (r.status === 'running' ? Date.now() : r.startedAt)) - r.startedAt)}</span>
-              <div className="spacer" />
-              <span className="mono sched-run-id">{r.id}</span>
+              <span className="sched-pill">{r.triggeredBy === 'schedule' ? '定时触发' : '手动触发'}</span>
+              <span className="sched-muted">{fmtTime(r.startedAt)}</span>
+              <span className="sched-muted">{fmtDur((r.endedAt || (r.status === 'running' ? Date.now() : r.startedAt)) - r.startedAt)}</span>
+              <div className="sched-spacer" />
+              <span className="sched-mono sched-run-id">{r.id}</span>
             </div>
             <div className="sched-run-summary">{r.summary}</div>
             {r.details && r.details.length > 0 && (
@@ -401,27 +401,27 @@ export default function SchedulerPanel({ toast }: { toast?: (msg: string, err?: 
                   <div key={i} className="sched-detail">
                     {d.kind === 'conductor-task' ? (
                       <div className="sched-detail-main">
-                        <span className="pill ok">已生成任务</span>
-                        <span className="mono">{String(d.prompt || '').slice(0, 300)}</span>
+                        <span className="sched-pill ok">已生成任务</span>
+                        <span className="sched-mono">{String(d.prompt || '').slice(0, 300)}</span>
                       </div>
                     ) : (
                       <>
                         <div className="sched-detail-main">
-                          <span className={'pill ' + (d.ok === true ? 'ok' : d.ok === false ? 'bad' : 'run')}>
+                          <span className={'sched-pill ' + (d.ok === true ? 'ok' : d.ok === false ? 'bad' : 'run')}>
                             {d.ok === true ? '成功' : d.ok === false ? '失败' : '执行中'}
                           </span>
-                          <span className="mono">{d.providerId}/{d.model}</span>
-                          {d.status ? <span className="muted">HTTP {d.status}</span> : null}
-                          {typeof d.ms === 'number' ? <span className="muted">{fmtDur(d.ms)}</span> : null}
+                          <span className="sched-mono">{d.providerId}/{d.model}</span>
+                          {d.status ? <span className="sched-muted">HTTP {d.status}</span> : null}
+                          {typeof d.ms === 'number' ? <span className="sched-muted">{fmtDur(d.ms)}</span> : null}
                           {d.usage ? (
-                            <span className="muted">
+                            <span className="sched-muted">
                               tokens {Number(d.usage.total_tokens || (Number(d.usage.prompt_tokens) || 0) + (Number(d.usage.completion_tokens) || 0)) || '-'}
                               {d.usage.cost != null ? ` · $${Number(d.usage.cost).toFixed(4)}` : ''}
                             </span>
                           ) : null}
                         </div>
                         {d.preview && <pre className="sched-detail-pre">{d.preview}</pre>}
-                        {d.error && <div className="orch-err">{d.error}</div>}
+                        {d.error && <div className="sched-err">{d.error}</div>}
                       </>
                     )}
                   </div>

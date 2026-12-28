@@ -96,17 +96,17 @@ function FlowDiagram({ flow }: { flow: any }) {
   }, [code]);
   if (err) {
     return (
-      <div className="card">
-        <div className="muted">Mermaid 渲染失败：{err}</div>
-        <pre className="mono" style={{ whiteSpace: 'pre-wrap' }}>{code}</pre>
+      <div className="mp-card">
+        <div className="mp-muted">Mermaid 渲染失败：{err}</div>
+        <pre className="mp-mono" style={{ whiteSpace: 'pre-wrap' }}>{code}</pre>
       </div>
     );
   }
-  if (!svg) return <div className="muted" style={{ padding: 8 }}>流程图渲染中…</div>;
+  if (!svg) return <div className="mp-muted" style={{ padding: 8 }}>流程图渲染中…</div>;
   return (
-    <div className={'orch-diagram-wrap' + (zoom ? ' zoom' : '')}>
-      <div className="orch-mermaid-svg" title="点击放大/还原" onClick={() => setZoom((z) => !z)} dangerouslySetInnerHTML={{ __html: svg }} />
-      <div className="orch-diagram-note">代码事实驱动的静态调度流程图 · 点击图表放大/还原</div>
+    <div className={'mp-diagram-wrap' + (zoom ? ' zoom' : '')}>
+      <div className="mp-mermaid-svg" title="点击放大/还原" onClick={() => setZoom((z) => !z)} dangerouslySetInnerHTML={{ __html: svg }} />
+      <div className="mp-diagram-note">代码事实驱动的静态调度流程图 · 点击图表放大/还原</div>
     </div>
   );
 }
@@ -133,16 +133,16 @@ function Metric({ label, value, unit, caliber, source, note }: { label: string; 
   const shown = value == null ? '—' : typeof value === 'number' ? String(value) : String(value);
   return (
     <div style={{ padding: '6px 8px', border: '1px solid var(--border)', borderRadius: 6, marginBottom: 6 }}>
-      <div className="muted" style={{ fontSize: 11 }}>
+      <div className="mp-muted" style={{ fontSize: 11 }}>
         {label}
-        {caliber && <span className="pill" style={{ marginLeft: 6 }}>{caliber}</span>}
+        {caliber && <span className="mp-pill" style={{ marginLeft: 6 }}>{caliber}</span>}
       </div>
       <div style={{ fontSize: 15 }}>
         {shown}
-        {unit && <span className="muted"> {unit}</span>}
+        {unit && <span className="mp-muted"> {unit}</span>}
       </div>
-      {note && <div className="muted">{note}</div>}
-      {source && <div className="mono muted">来源：{source}</div>}
+      {note && <div className="mp-muted">{note}</div>}
+      {source && <div className="mp-mono mp-muted">来源：{source}</div>}
     </div>
   );
 }
@@ -197,11 +197,11 @@ function ChainGraph({ graph }: { graph: any }) {
   return (
     <div>
       <div className="mp-ctl" style={{ marginBottom: 6 }}>
-        <button className="btn small" onClick={() => setZoom((z) => Math.min(2, +(z + 0.2).toFixed(2)))}>放大 +</button>
-        <button className="btn small" onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.2).toFixed(2)))}>缩小 −</button>
-        <button className="btn small" onClick={() => setZoom(1)}>重置缩放</button>
-        <button className="btn small" onClick={() => setFocus('')} disabled={!focus}>清除聚焦</button>
-        <span className="muted">
+        <button className="mp-btn small" onClick={() => setZoom((z) => Math.min(2, +(z + 0.2).toFixed(2)))}>放大 +</button>
+        <button className="mp-btn small" onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.2).toFixed(2)))}>缩小 −</button>
+        <button className="mp-btn small" onClick={() => setZoom(1)}>重置缩放</button>
+        <button className="mp-btn small" onClick={() => setFocus('')} disabled={!focus}>清除聚焦</button>
+        <span className="mp-muted">
           缩放 {Math.round(zoom * 100)}% · 点击节点＝聚焦该节点相关子图 · 悬停节点＝查看真实字段与来源文件
         </span>
       </div>
@@ -295,9 +295,9 @@ function ChainGraph({ graph }: { graph: any }) {
 
       {/* 悬停 / 聚焦详情：真实字段 + 来源文件 */}
       {hoverNode && (
-        <div className="card" style={{ marginTop: 8, marginBottom: 8 }}>
+        <div className="mp-card" style={{ marginTop: 8, marginBottom: 8 }}>
           {hoverNode.kind === 'round' ? (
-            <div className="muted">
+            <div className="mp-muted">
               <b>轮次 {hoverNode.turnId}</b> · 类型 {hoverNode.turnKind}（{hoverNode.epoch}）· runId {hoverNode.runId || '—'}
               <div>
                 时间 {fmtTime(hoverNode.firstTs)}
@@ -308,11 +308,11 @@ function ChainGraph({ graph }: { graph: any }) {
                 注入字符数：<b>未记录</b>（injectedChars={String(hoverNode.injectedChars)}，{hoverNode.injectedCharsSource}；预算上限 {fmtNum(hoverNode.budgetChars)} 字符，
                 electron/lib/orchestrator.js:1378 不落盘）
               </div>
-              <div className="mono">来源：{hoverNode.source}</div>
+              <div className="mp-mono">来源：{hoverNode.source}</div>
             </div>
           ) : (
-            <div className="muted">
-              <b>{hoverNode.title || hoverNode.fragmentId}</b> · <span className="mono">{hoverNode.fragmentId}</span> · 任务 {hoverNode.taskId || '—'}
+            <div className="mp-muted">
+              <b>{hoverNode.title || hoverNode.fragmentId}</b> · <span className="mp-mono">{hoverNode.fragmentId}</span> · 任务 {hoverNode.taskId || '—'}
               <div>
                 等级 L{fmtNum(hoverNode.level)} · 状态 {hoverNode.status || '未记录'} · hitCount {fmtNum(hoverNode.hitCount)} · 最近命中 {fmtTime(hoverNode.lastHitAt)} · 强调{' '}
                 {fmtNum(hoverNode.emphasisCount)} · 归一化权重 {fmtNum(hoverNode.normalizedWeight)}
@@ -321,7 +321,7 @@ function ChainGraph({ graph }: { graph: any }) {
                 窗口内激活 {fmtNum(hoverNode.windowActivations, '0')} 条（去重 {fmtNum(hoverNode.windowDeduped, '0')}）· 原因 {JSON.stringify(hoverNode.reasons || [])} · 碎片文件{' '}
                 {hoverNode.hasFragmentFile ? '存在' : '缺失（仅用 hits 审计）'}
               </div>
-              <div className="mono">来源：{hoverNode.source}</div>
+              <div className="mp-mono">来源：{hoverNode.source}</div>
             </div>
           )}
         </div>
@@ -329,12 +329,12 @@ function ChainGraph({ graph }: { graph: any }) {
 
       {/* 聚焦子图的边清单（可追溯具体激活记录） */}
       {focusNode && (
-        <div className="card" style={{ marginTop: 8, marginBottom: 8 }}>
+        <div className="mp-card" style={{ marginTop: 8, marginBottom: 8 }}>
           <h3>
             聚焦：{focusNode.kind === 'round' ? '轮次 ' + focusNode.turnId : focusNode.title || focusNode.fragmentId}
-            <span className="muted"> （{edges.length} 条边，全部来自 memory/hits.jsonl）</span>
+            <span className="mp-muted"> （{edges.length} 条边，全部来自 memory/hits.jsonl）</span>
           </h3>
-          <div className="orch-table-wrap">
+          <div className="mp-table-wrap">
             <table>
               <thead>
                 <tr>
@@ -350,13 +350,13 @@ function ChainGraph({ graph }: { graph: any }) {
               <tbody>
                 {edges.map((e: any) => (
                   <tr key={String(e.id)}>
-                    <td className="mono">{String(e.from).replace(/^turn:/, '')}</td>
-                    <td className="mono">{String(e.to).replace(/^frag:/, '')}</td>
+                    <td className="mp-mono">{String(e.from).replace(/^turn:/, '')}</td>
+                    <td className="mp-mono">{String(e.to).replace(/^frag:/, '')}</td>
                     <td>{fmtNum(e.activations, '0')}</td>
                     <td>{fmtNum(e.deduped, '0')}</td>
                     <td>{fmtNum(e.hitCountAt)}</td>
-                    <td className="muted">{(e.cues || []).join(' / ').slice(0, 60) || '—'} · {(e.reasons || []).join(',')}</td>
-                    <td className="muted">{e.injectedChars == null ? '未记录（unrecorded）' : e.injectedChars}</td>
+                    <td className="mp-muted">{(e.cues || []).join(' / ').slice(0, 60) || '—'} · {(e.reasons || []).join(',')}</td>
+                    <td className="mp-muted">{e.injectedChars == null ? '未记录（unrecorded）' : e.injectedChars}</td>
                   </tr>
                 ))}
               </tbody>
@@ -366,16 +366,16 @@ function ChainGraph({ graph }: { graph: any }) {
       )}
 
       {/* 图例：每条视觉通道都写明 ← 哪个真实字段 / 来源文件 */}
-      <div className="card" style={{ marginTop: 8 }}>
+      <div className="mp-card" style={{ marginTop: 8 }}>
         <h3>图例（视觉通道 ← 真实数据字段 ← 来源文件）</h3>
-        <div className="muted" style={{ lineHeight: 1.9 }}>
+        <div className="mp-muted" style={{ lineHeight: 1.9 }}>
           <div>
             <b>节点大小（轮次，线性）</b>：圆半径 ← 该轮 activate 记录条数（本图 0…{layout.maxAct}）
-            <span className="mono"> ← memory/hits.jsonl</span>
+            <span className="mp-mono"> ← memory/hits.jsonl</span>
           </div>
           <div>
-            <b>节点大小（碎片，对数 lg(1+x)）</b>：圆半径 ← <span className="mono">stats.hitCount</span>（本次最大 {layout.maxHit}）
-            <span className="mono"> ← memory/fragments/frag_*.json</span>
+            <b>节点大小（碎片，对数 lg(1+x)）</b>：圆半径 ← <span className="mp-mono">stats.hitCount</span>（本次最大 {layout.maxHit}）
+            <span className="mp-mono"> ← memory/fragments/frag_*.json</span>
           </div>
           <div>
             <b>节点颜色（碎片状态）</b>：
@@ -389,14 +389,14 @@ function ChainGraph({ graph }: { graph: any }) {
               <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 5, background: STATUS_UNKNOWN_COLOR, marginRight: 4 }} />
               未知/无碎片文件
             </span>
-            <span className="mono"> ← stats.status</span>；轮次节点统一中性色 <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 5, background: ROUND_COLOR, marginRight: 4 }} />（不参与状态编码）
+            <span className="mp-mono"> ← stats.status</span>；轮次节点统一中性色 <span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 5, background: ROUND_COLOR, marginRight: 4 }} />（不参与状态编码）
           </div>
           <div>
-            <b>节点内文字</b>：碎片写 <span className="mono">L+stats.level</span>，轮次写该轮激活条数；轮次/碎片旁的 id 与标题为真实字段；孤立轮次节点＝该轮只有
+            <b>节点内文字</b>：碎片写 <span className="mp-mono">L+stats.level</span>，轮次写该轮激活条数；轮次/碎片旁的 id 与标题为真实字段；孤立轮次节点＝该轮只有
             检索/强调、未激活任何碎片（无连线）
           </div>
           <div>
-            <b>边宽 / 边透明度（线性）</b>：← 同一轮对该碎片的 activate 条数（本图 1…{layout.maxEdge}）<span className="mono"> ← memory/hits.jsonl</span>
+            <b>边宽 / 边透明度（线性）</b>：← 同一轮对该碎片的 activate 条数（本图 1…{layout.maxEdge}）<span className="mp-mono"> ← memory/hits.jsonl</span>
           </div>
           <div>
             <b>边样式</b>：<svg width="34" height="8"><line x1="0" y1="4" x2="34" y2="4" stroke="#6ea8fe" strokeWidth="2" strokeDasharray="5 4" /></svg> 虚线＝注入字符数<b>未记录</b>（自动注入块从不落盘，
@@ -581,40 +581,40 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
   const fragments = Array.isArray(conductor?.fragments) ? conductor.fragments : [];
   const turns = Array.isArray(chain?.turns) ? chain.turns : [];
 
-  if (loading && !state) return <div className="muted" style={{ padding: 16 }}>读取记忆数据…</div>;
+  if (loading && !state) return <div className="mp-muted" style={{ padding: 16 }}>读取记忆数据…</div>;
 
   return (
     <div className="mp-root">
       <div className="mp-head">
         <div>
           <div className="mp-title">记忆路径可视化</div>
-          <div className="muted">
+          <div className="mp-muted">
             只读观测 · 数据源 {state?.root || '—'} · 工作 {fmtNum(state?.totals?.conductors, '0')} 个（有记忆 {fmtNum(state?.totals?.withMemory, '0')}） · 碎片{' '}
             {fmtNum(state?.totals?.fragments, '0')} · hits 审计 {fmtNum(state?.totals?.hitsLines, '0')} 行
           </div>
         </div>
-        <div className="spacer" />
-        <button className="btn small" onClick={() => loadOverview()} disabled={loading}>
+        <div className="mp-spacer" />
+        <button className="mp-btn small" onClick={() => loadOverview()} disabled={loading}>
           {loading ? '读取中…' : '刷新'}
         </button>
       </div>
 
-      <div className="card">
+      <div className="mp-card">
         <div className="mp-head">
           <h3 style={{ margin: 0 }}>
-            记忆缓存节省汇总 <span className="muted">（A 组为估算 · 口径与来源见「节省与效率」页；与 LLM 侧 prompt cache 无关）</span>
+            记忆缓存节省汇总 <span className="mp-muted">（A 组为估算 · 口径与来源见「节省与效率」页；与 LLM 侧 prompt cache 无关）</span>
           </h3>
-          <div className="spacer" />
+          <div className="mp-spacer" />
           <div className="mp-ctl">
-            <button className="btn small" onClick={() => loadMetrics(true)} disabled={metricsBusy || !cid} title="扫描 messages.json 取得 recall_memory 实测字符数后重算">
+            <button className="mp-btn small" onClick={() => loadMetrics(true)} disabled={metricsBusy || !cid} title="扫描 messages.json 取得 recall_memory 实测字符数后重算">
               {metricsBusy ? '计算中…' : '扫描 recall_memory 并重算'}
             </button>
-            <button className="btn small" onClick={() => loadMetrics(false)} disabled={metricsBusy || !cid}>
+            <button className="mp-btn small" onClick={() => loadMetrics(false)} disabled={metricsBusy || !cid}>
               刷新
             </button>
           </div>
         </div>
-        {metrics && metrics.ok === false && <div className="orch-err">{metrics.error || '读取指标失败'}</div>}
+        {metrics && metrics.ok === false && <div className="mp-err">{metrics.error || '读取指标失败'}</div>}
         {metrics && metrics.ok !== false && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
             <div style={{ flex: '1 1 240px' }}>
@@ -653,27 +653,27 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
             </div>
           </div>
         )}
-        {metricsBusy && !metrics && <div className="muted">读取指标…</div>}
+        {metricsBusy && !metrics && <div className="mp-muted">读取指标…</div>}
         {metrics && metrics.ok !== false && (
-          <div className="muted">
+          <div className="mp-muted">
             口径：{metrics.tokensFactor?.note} ｜ 窗口：{metrics.window?.definition} ｜ 未记录项：
             {fmtNum((metrics.unrecorded || []).length, '0')} 条（详见「节省与效率」页）
           </div>
         )}
       </div>
 
-      <div className="tabs">
+      <div className="mp-tabs">
         {VIEWS.map((v) => (
-          <div key={v.key} className={'tab' + (view === v.key ? ' active' : '')} onClick={() => setView(v.key)}>
+          <div key={v.key} className={'mp-tab' + (view === v.key ? ' active' : '')} onClick={() => setView(v.key)}>
             {v.label}
           </div>
         ))}
       </div>
 
-      {err && <div className="card"><div className="orch-err">读取记忆路径数据失败：{err}</div></div>}
+      {err && <div className="mp-card"><div className="mp-err">读取记忆路径数据失败：{err}</div></div>}
 
       {view !== 'flow' && (
-        <div className="card">
+        <div className="mp-card">
           <div className="mp-ctl">
             <span>工作</span>
             <select value={cid} onChange={(e) => setCid(e.target.value)} style={{ maxWidth: 520 }}>
@@ -683,21 +683,21 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                 </option>
               ))}
             </select>
-            {conductors.length === 0 && <span className="muted">未发现任何工作的记忆数据</span>}
+            {conductors.length === 0 && <span className="mp-muted">未发现任何工作的记忆数据</span>}
           </div>
         </div>
       )}
 
       {view === 'flow' && (
         <>
-          {!flow && <div className="empty">未读取到静态流程图数据。</div>}
-          {flow && flow.ok === false && <div className="card"><div className="orch-err">{flow.error || '静态流程图不可用'}</div></div>}
+          {!flow && <div className="mp-empty">未读取到静态流程图数据。</div>}
+          {flow && flow.ok === false && <div className="mp-card"><div className="mp-err">{flow.error || '静态流程图不可用'}</div></div>}
           {flow && flow.ok !== false && (
             <>
               <FlowDiagram flow={flow} />
-              <div className="card">
+              <div className="mp-card">
                 <h3>节点与代码锚点（每条可追溯到 文件:行号）</h3>
-                <div className="orch-table-wrap">
+                <div className="mp-table-wrap">
                   <table>
                     <thead>
                       <tr>
@@ -710,8 +710,8 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                       {(flow.nodes || []).map((n: any) => (
                         <tr key={n.id}>
                           <td>{n.label}</td>
-                          <td className="muted">{n.detail}</td>
-                          <td className="mono">
+                          <td className="mp-muted">{n.detail}</td>
+                          <td className="mp-mono">
                             {(n.evidence || []).map((ev: any, i: number) => (
                               <div key={i}>
                                 {ev.file}:{ev.line}
@@ -723,14 +723,14 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                     </tbody>
                   </table>
                 </div>
-                <div className="muted" style={{ marginTop: 8 }}>
+                <div className="mp-muted" style={{ marginTop: 8 }}>
                   预算口径：激活块 ≤{fmtNum(flow.budget?.activationBudgetChars)} 字符 · ≤{fmtNum(flow.budget?.maxActivatedFragments)} 个碎片 · 等级升级阈值{' '}
                   {JSON.stringify(flow.budget?.hitLevelThresholds || [])}（evidence {flow.budget?.evidence || '—'}）
                 </div>
               </div>
-              <div className="card">
+              <div className="mp-card">
                 <h3>数据缺口（显式标注，不编造）</h3>
-                <ul className="muted" style={{ margin: 0, paddingLeft: 18 }}>
+                <ul className="mp-muted" style={{ margin: 0, paddingLeft: 18 }}>
                   {(flow.unrecorded || []).map((t: string, i: number) => (
                     <li key={i}>{t}</li>
                   ))}
@@ -743,11 +743,11 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
 
       {view === 'chain' && (
         <>
-          <div className="card">
+          <div className="mp-card">
             <h3>本工作 hits.jsonl 汇总</h3>
-            {conductor?.ok === false && <div className="orch-err">{conductor.error || '读取失败'}</div>}
+            {conductor?.ok === false && <div className="mp-err">{conductor.error || '读取失败'}</div>}
             {conductor && conductor.ok !== false && (
-              <div className="muted">
+              <div className="mp-muted">
                 碎片 {fmtNum(conductor.fragmentCount, '0')} 个（状态 {JSON.stringify(conductor.statusDist || {})}，等级 {JSON.stringify(conductor.levelDist || {})}）· hits{' '}
                 {fmtNum(conductor.hits?.lines, '?')} 行 / {fmtKb(conductor.hits?.bytes)} · 类型 {JSON.stringify(conductor.hits?.byType || {})} · activate 原因{' '}
                 {JSON.stringify(conductor.hits?.byReason || {})}
@@ -760,25 +760,25 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
             )}
           </div>
 
-          <div className="card">
+          <div className="mp-card">
             <h3>
-              recall_memory 工具调用 <span className="muted">（真实字符数，来自 messages.json 的 role:tool 结果）</span>
+              recall_memory 工具调用 <span className="mp-muted">（真实字符数，来自 messages.json 的 role:tool 结果）</span>
             </h3>
             <div className="mp-ctl">
-              <button className="btn small" onClick={() => scanRecall()} disabled={recallBusy || !cid}>
+              <button className="mp-btn small" onClick={() => scanRecall()} disabled={recallBusy || !cid}>
                 {recallBusy ? '扫描 messages.json…（大文件，需数秒）' : '扫描 recall_memory 调用'}
               </button>
-              <span className="muted">messages.json 体积 {fmtKb(conductors.find((c: any) => c.id === cid)?.messagesBytes)}</span>
+              <span className="mp-muted">messages.json 体积 {fmtKb(conductors.find((c: any) => c.id === cid)?.messagesBytes)}</span>
             </div>
-            {recall && recall.ok === false && <div className="orch-err">{recall.error || recall.note || '扫描失败'}</div>}
+            {recall && recall.ok === false && <div className="mp-err">{recall.error || recall.note || '扫描失败'}</div>}
             {recall && recall.ok !== false && (
               <>
-                <div className="muted" style={{ marginTop: 6 }}>
+                <div className="mp-muted" style={{ marginTop: 6 }}>
                   调用 {fmtNum(recall.callCount, '0')} 次 · 取到字符数 {fmtNum(recall.matched, '0')} 条 · 字符数 min {fmtNum(recall.charsStats?.min)} / 中位{' '}
                   {fmtNum(recall.charsStats?.median)} / max {fmtNum(recall.charsStats?.max)}（charsSource=recorded）
                   {recall.scannedFully === false ? ' · ⚠ 扫描不完整：' + (recall.note || '部分记录未统计') : recall.note ? ' · ' + recall.note : ''}
                 </div>
-                <div className="orch-table-wrap">
+                <div className="mp-table-wrap">
                   <table>
                     <thead>
                       <tr>
@@ -791,10 +791,10 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                     <tbody>
                       {(recall.calls || []).slice(0, 40).map((c: any) => (
                         <tr key={c.toolCallId}>
-                          <td className="mono">{(c.query || '').slice(0, 80) || '—'}</td>
+                          <td className="mp-mono">{(c.query || '').slice(0, 80) || '—'}</td>
                           <td>{c.resultChars == null ? '未记录' : c.resultChars}</td>
-                          <td className="muted">{c.charsSource === 'recorded' ? '真值（工具结果长度）' : 'unrecorded'}</td>
-                          <td className="muted mono">{String(c.resultHead || '').replace(/^"/, '').slice(0, 90)}</td>
+                          <td className="mp-muted">{c.charsSource === 'recorded' ? '真值（工具结果长度）' : 'unrecorded'}</td>
+                          <td className="mp-muted mp-mono">{String(c.resultHead || '').replace(/^"/, '').slice(0, 90)}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -804,12 +804,12 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
             )}
           </div>
 
-          <div className="card">
+          <div className="mp-card">
             <div className="mp-head">
               <h3 style={{ margin: 0 }}>
-                调用链关系图 <span className="muted">（轮次 → 碎片；node-link 图，视觉编码见图例）</span>
+                调用链关系图 <span className="mp-muted">（轮次 → 碎片；node-link 图，视觉编码见图例）</span>
               </h3>
-              <div className="spacer" />
+              <div className="mp-spacer" />
               <div className="mp-ctl">
                 {(
                   [
@@ -818,24 +818,24 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                     { k: 'list', label: '只看列表' },
                   ] as { k: 'both' | 'graph' | 'list'; label: string }[]
                 ).map((o) => (
-                  <button key={o.k} className={'btn small' + (chainMode === o.k ? ' primary' : '')} onClick={() => setChainMode(o.k)}>
+                  <button key={o.k} className={'mp-btn small' + (chainMode === o.k ? ' primary' : '')} onClick={() => setChainMode(o.k)}>
                     {o.label}
                   </button>
                 ))}
               </div>
             </div>
-            {graphBusy && <div className="muted">读取关系图数据…</div>}
-            {graph && graph.ok === false && <div className="orch-err">{graph.error || '读取关系图失败'}</div>}
+            {graphBusy && <div className="mp-muted">读取关系图数据…</div>}
+            {graph && graph.ok === false && <div className="mp-err">{graph.error || '读取关系图失败'}</div>}
             {graph && graph.ok !== false && chainMode !== 'list' && (
               <>
                 {graph.meta?.empty ? (
-                  <div className="empty">
+                  <div className="mp-empty">
                     该工作暂无「轮次 → 碎片」激活关系可画：hits.jsonl 里没有 activate 记录（不画假图）。
                   </div>
                 ) : (
                   <ChainGraph graph={graph} />
                 )}
-                <div className="muted" style={{ marginTop: 6 }}>
+                <div className="mp-muted" style={{ marginTop: 6 }}>
                   图数据范围：轮次 {fmtNum(graph.meta?.rounds?.shown, '0')} / 共 {fmtNum(graph.meta?.rounds?.total, '0')} 个 · 碎片{' '}
                   {fmtNum(graph.meta?.fragments?.shown, '0')} / 共 {fmtNum(graph.meta?.fragments?.totalActivatedAllTime, '0')} 个曾被激活 · 节点{' '}
                   {(graph.nodes || []).length} · 边 {(graph.edges || []).length}（节点/边字段全部来自 memory/hits.jsonl 与 memory/fragments/frag_*.json）
@@ -845,31 +845,31 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
             )}
           </div>
 
-          <div className="card" style={{ display: chainMode === 'graph' ? 'none' : undefined }}>
+          <div className="mp-card" style={{ display: chainMode === 'graph' ? 'none' : undefined }}>
             <h3>
-              会话/任务轮次激活链 <span className="muted">（hits.jsonl 按 turnId 分组，共 {fmtNum(chain?.turnCount, '0')} 个轮次）</span>
+              会话/任务轮次激活链 <span className="mp-muted">（hits.jsonl 按 turnId 分组，共 {fmtNum(chain?.turnCount, '0')} 个轮次）</span>
             </h3>
-            {chainBusy && <div className="muted">读取调用链…</div>}
-            {chain && chain.ok === false && <div className="orch-err">{chain.error || '读取调用链失败'}</div>}
-            {chain && chain.ok !== false && turns.length === 0 && <div className="empty">该工作没有 hits.jsonl 审计记录（尚无命中/激活）。</div>}
+            {chainBusy && <div className="mp-muted">读取调用链…</div>}
+            {chain && chain.ok === false && <div className="mp-err">{chain.error || '读取调用链失败'}</div>}
+            {chain && chain.ok !== false && turns.length === 0 && <div className="mp-empty">该工作没有 hits.jsonl 审计记录（尚无命中/激活）。</div>}
             {(chain?.notes || []).map((t: string, i: number) => (
-              <div key={i} className="muted" style={{ marginBottom: 4 }}>
+              <div key={i} className="mp-muted" style={{ marginBottom: 4 }}>
                 · {t}
               </div>
             ))}
             {turns.map((t: any) => (
-              <div key={t.turnId} className="card" style={{ marginBottom: 10 }}>
+              <div key={t.turnId} className="mp-card" style={{ marginBottom: 10 }}>
                 <div>
-                  <span className="pill">{t.kind}</span>{' '}
-                  <span className="mono">{t.turnId}</span>{' '}
-                  <span className="muted">
+                  <span className="mp-pill">{t.kind}</span>{' '}
+                  <span className="mp-mono">{t.turnId}</span>{' '}
+                  <span className="mp-muted">
                     {fmtTime(t.firstTs)}
                     {t.lastTs && t.lastTs !== t.firstTs ? ` → ${fmtTime(t.lastTs)}` : ''} · 激活 {t.activates.length} · 检索 {t.retrieves.length}
                     {t.emphasis.length ? ` · 强调 ${t.emphasis.length}` : ''}
                   </span>
                 </div>
                 {t.activates.length > 0 && (
-                  <div className="orch-table-wrap">
+                  <div className="mp-table-wrap">
                     <table>
                       <thead>
                         <tr>
@@ -884,20 +884,20 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                       <tbody>
                         {t.activates.map((a: any, i: number) => (
                           <tr key={i}>
-                            <td className="muted">{fmtTime(a.ts)}</td>
+                            <td className="mp-muted">{fmtTime(a.ts)}</td>
                             <td>
                               <div>{a.fragmentTitle || a.fragmentId}</div>
-                              <div className="mono muted">{a.fragmentId}</div>
+                              <div className="mp-mono mp-muted">{a.fragmentId}</div>
                             </td>
                             <td>{a.reason || '—'}</td>
-                            <td className="mono muted">{(a.cue || '—').slice(0, 60)}</td>
+                            <td className="mp-mono mp-muted">{(a.cue || '—').slice(0, 60)}</td>
                             <td>
                               {fmtNum(a.hitCount)} 次 / L{fmtNum(a.level)}
                               {a.deduped ? ' · 同轮去重' : ''}
                             </td>
-                            <td className="muted">
+                            <td className="mp-muted">
                               {a.injectedChars == null ? '未记录' : a.injectedChars}
-                              <span className="muted">（预算上限 {fmtNum(a.budgetChars)}，{a.injectedCharsSource}）</span>
+                              <span className="mp-muted">（预算上限 {fmtNum(a.budgetChars)}，{a.injectedCharsSource}）</span>
                             </td>
                           </tr>
                         ))}
@@ -906,21 +906,21 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                   </div>
                 )}
                 {t.retrieves.length > 0 && (
-                  <div className="muted mono" style={{ marginTop: 4 }}>
+                  <div className="mp-muted mp-mono" style={{ marginTop: 4 }}>
                     检索：cues {JSON.stringify(t.retrieves[t.retrieves.length - 1].cues?.slice(0, 6) || [])} · 候选 {fmtNum(t.retrieves[t.retrieves.length - 1].candidates)} · 命中{' '}
                     {t.retrieves[t.retrieves.length - 1].hitIds?.length || 0}
                   </div>
                 )}
               </div>
             ))}
-            {chain?.truncated && <div className="muted">仅显示最近 40 个轮次（可改 limit）。</div>}
+            {chain?.truncated && <div className="mp-muted">仅显示最近 40 个轮次（可改 limit）。</div>}
           </div>
         </>
       )}
 
       {view === 'timeline' && (
         <>
-          <div className="card">
+          <div className="mp-card">
             <div className="mp-ctl">
               <span>碎片</span>
               <select value={fragId} onChange={(e) => setFragId(e.target.value)} style={{ maxWidth: 620 }}>
@@ -931,33 +931,33 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                   </option>
                 ))}
               </select>
-              {conductor && conductor.ok !== false && fragments.length === 0 && <span className="muted">该工作暂无记忆碎片</span>}
+              {conductor && conductor.ok !== false && fragments.length === 0 && <span className="mp-muted">该工作暂无记忆碎片</span>}
             </div>
           </div>
 
-          {!cid && <div className="empty">未选择工作。</div>}
-          {cid && !fragId && <div className="empty">请选择一个碎片查看它的生命周期时间线（创建 → 命中 → 升级 → 折叠）。</div>}
-          {fragId && timelineBusy && <div className="muted" style={{ padding: 8 }}>读取碎片时间线…</div>}
-          {timeline && timeline.ok === false && <div className="card"><div className="orch-err">{timeline.error || '读取时间线失败'}</div></div>}
+          {!cid && <div className="mp-empty">未选择工作。</div>}
+          {cid && !fragId && <div className="mp-empty">请选择一个碎片查看它的生命周期时间线（创建 → 命中 → 升级 → 折叠）。</div>}
+          {fragId && timelineBusy && <div className="mp-muted" style={{ padding: 8 }}>读取碎片时间线…</div>}
+          {timeline && timeline.ok === false && <div className="mp-card"><div className="mp-err">{timeline.error || '读取时间线失败'}</div></div>}
           {timeline && timeline.ok !== false && (
             <>
-              <div className="card">
+              <div className="mp-card">
                 <h3>{timeline.fragment?.title || timeline.fragment?.id}</h3>
-                <div className="muted">
+                <div className="mp-muted">
                   {timeline.file} · 任务 {timeline.fragment?.taskId || '—'} · 等级 L{fmtNum(timeline.fragment?.level)} · 状态 {timeline.fragment?.status || '—'} · 命中{' '}
                   {fmtNum(timeline.fragment?.hitCount)} 次 · 强调 {fmtNum(timeline.fragment?.emphasisCount)} · 权重 {fmtNum(timeline.fragment?.normalizedWeight)}/
                   {fmtNum(timeline.fragment?.rawWeight)}
                 </div>
-                <div className="muted">
+                <div className="mp-muted">
                   创建 {fmtTime(timeline.fragment?.createdAt)} · 最近更新 {fmtTime(timeline.fragment?.updatedAt)} · 最近命中 {fmtTime(timeline.fragment?.lastHitAt)} · facts{' '}
                   {timeline.fragment?.facts?.length || 0} 条 · links {timeline.fragment?.links?.length || 0} 条
                   {timeline.nextLevelAt ? ` · 下次升级需命中 ${timeline.nextLevelAt.hitCount} 次（推导）` : ''}
                 </div>
               </div>
-              <div className="card">
+              <div className="mp-card">
                 <h3>时间线（{fmtNum(timeline.eventCount, '0')} 个事件，全部来自 fragments/*.json 与 hits.jsonl）</h3>
-                {timeline.eventCount === 0 && <div className="empty">该碎片没有可显示的事件（无 createdAt 也无 hits 记录）。</div>}
-                <div className="orch-table-wrap">
+                {timeline.eventCount === 0 && <div className="mp-empty">该碎片没有可显示的事件（无 createdAt 也无 hits 记录）。</div>}
+                <div className="mp-table-wrap">
                   <table>
                     <thead>
                       <tr>
@@ -970,23 +970,23 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                     <tbody>
                       {(timeline.events || []).slice(-120).map((ev: any, i: number) => (
                         <tr key={i}>
-                          <td className="muted">{fmtTime(ev.ts)}</td>
+                          <td className="mp-muted">{fmtTime(ev.ts)}</td>
                           <td>
-                            <span className={'pill' + (ev.kind === 'upgrade' || ev.kind === 'create' ? ' ok' : '')}>{ev.kind}</span> {ev.label}
+                            <span className={'mp-pill' + (ev.kind === 'upgrade' || ev.kind === 'create' ? ' ok' : '')}>{ev.kind}</span> {ev.label}
                           </td>
-                          <td className="muted mono">{String(ev.detail || '').slice(0, 160)}</td>
-                          <td className="muted mono">{ev.source || '—'}</td>
+                          <td className="mp-muted mp-mono">{String(ev.detail || '').slice(0, 160)}</td>
+                          <td className="mp-muted mp-mono">{ev.source || '—'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-                {(timeline.events || []).length > 120 && <div className="muted">仅显示最后 120 个事件。</div>}
+                {(timeline.events || []).length > 120 && <div className="mp-muted">仅显示最后 120 个事件。</div>}
               </div>
-              <div className="card">
+              <div className="mp-card">
                 <h3>未记录项（显式标注）</h3>
                 {(timeline.unrecorded || []).map((u: any, i: number) => (
-                  <div key={i} className="muted">
+                  <div key={i} className="mp-muted">
                     · {u.field}：{u.reason}（当前值 {JSON.stringify(u.current)}）
                   </div>
                 ))}
@@ -998,15 +998,15 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
 
       {view === 'metrics' && (
         <>
-          {metricsBusy && !metrics && <div className="muted">读取指标…</div>}
-          {metrics && metrics.ok === false && <div className="card"><div className="orch-err">{metrics.error || '读取指标失败'}</div></div>}
+          {metricsBusy && !metrics && <div className="mp-muted">读取指标…</div>}
+          {metrics && metrics.ok === false && <div className="mp-card"><div className="mp-err">{metrics.error || '读取指标失败'}</div></div>}
           {metrics && metrics.ok !== false && (
             <>
-              <div className="card">
+              <div className="mp-card">
                 <h3>
-                  A 组 · 记忆缓存带来的 token 节省 <span className="muted">（全部为估算；系数与基准逐条标注）</span>
+                  A 组 · 记忆缓存带来的 token 节省 <span className="mp-muted">（全部为估算；系数与基准逐条标注）</span>
                 </h3>
-                <div className="muted" style={{ marginBottom: 6 }}>
+                <div className="mp-muted" style={{ marginBottom: 6 }}>
                   换算系数：{metrics.tokensFactor?.note} ｜ 窗口：{metrics.window?.definition}
                 </div>
                 <Metric
@@ -1058,7 +1058,7 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                 />
               </div>
 
-              <div className="card">
+              <div className="mp-card">
                 <h3>B 组 · 效率提升（实测计数，不做换算）</h3>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ flex: '1 1 200px' }}>
@@ -1145,9 +1145,9 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                 </div>
               </div>
 
-              <div className="card" style={{ borderColor: '#c9a227' }}>
+              <div className="mp-card" style={{ borderColor: '#c9a227' }}>
                 <h3>
-                  ⚠ LLM 侧 prompt cache 命中率 <span className="muted">（prompt cache，非记忆注入节省；独立统计，不与 A 组相加）</span>
+                  ⚠ LLM 侧 prompt cache 命中率 <span className="mp-muted">（prompt cache，非记忆注入节省；独立统计，不与 A 组相加）</span>
                 </h3>
                 {metrics.promptCache?.available ? (
                   <>
@@ -1170,17 +1170,17 @@ export default function MemoryPathPanel({ toast }: { toast?: (msg: string, err?:
                         <Metric label="cacheRead tokens" value={metrics.promptCache.data?.cacheRead} unit="tokens" caliber="实测" />
                       </div>
                     </div>
-                    <div className="muted">此区块是 LLM 上下文缓存（服务端 prompt cache）的命中情况，与本插件 A 组的「记忆注入节省」不是同一件事，故单列、不相加。</div>
+                    <div className="mp-muted">此区块是 LLM 上下文缓存（服务端 prompt cache）的命中情况，与本插件 A 组的「记忆注入节省」不是同一件事，故单列、不相加。</div>
                   </>
                 ) : (
-                  <div className="muted">unrecorded：{metrics.promptCache?.note || '取不到真实用量，不展示任何数字'}</div>
+                  <div className="mp-muted">unrecorded：{metrics.promptCache?.note || '取不到真实用量，不展示任何数字'}</div>
                 )}
               </div>
 
-              <div className="card">
+              <div className="mp-card">
                 <h3>未记录项（显式标注，不猜值）</h3>
                 {(metrics.unrecorded || []).map((t: string, i: number) => (
-                  <div key={i} className="muted">
+                  <div key={i} className="mp-muted">
                     · {t}
                   </div>
                 ))}

@@ -154,70 +154,70 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
       <div className="tput-head">
         <div>
           <div className="tput-sec-title">Token 吞吐量</div>
-          <div className="muted">
+          <div className="tput-muted">
             实时统计正在运行的任务每秒产出 token（数据源：运行日志带时间戳的 [usage] 行；口径 = output tokens / 秒）
           </div>
         </div>
-        <div className="spacer" />
+        <div className="tput-spacer" />
         <div className="tput-win-switch" role="group" aria-label="滑动窗口">
           {WINDOW_OPTIONS.map((w) => (
             <button
               key={w}
-              className={'btn small' + (windowSec === w ? ' primary' : '')}
+              className={'tput-btn small' + (windowSec === w ? ' primary' : '')}
               onClick={() => setWindowSec(w)}
             >
               {w}s
             </button>
           ))}
         </div>
-        <button className="btn small" onClick={() => load()} disabled={loading}>
+        <button className="tput-btn small" onClick={() => load()} disabled={loading}>
           {loading ? '刷新中…' : '刷新'}
         </button>
       </div>
 
-      {err && <div className="orch-err">读取失败：{err}（请确认 token-throughput 插件已启用）</div>}
+      {err && <div className="tput-err">读取失败：{err}（请确认 token-throughput 插件已启用）</div>}
 
       <div className="tput-cards">
         <div className="tput-card">
-          <div className="muted">当前吞吐（{d?.windowSec || windowSec}s 窗口）</div>
+          <div className="tput-muted">当前吞吐（{d?.windowSec || windowSec}s 窗口）</div>
           <div className="tput-card-val tput-big">
             {fmtRate(d?.nowTokensPerSec)} <span className="tput-unit">tok/s</span>
           </div>
-          <div className="muted mono">{idle ? '窗口内暂无 usage 行（idle）' : '滑动窗口内 output tokens / 秒'}</div>
+          <div className="tput-muted tput-mono">{idle ? '窗口内暂无 usage 行（idle）' : '滑动窗口内 output tokens / 秒'}</div>
         </div>
         <div className="tput-card">
-          <div className="muted">5s / 15s / 60s</div>
+          <div className="tput-muted">5s / 15s / 60s</div>
           <div className="tput-card-val tput-win-vals">
             {fmtRate(d?.windows?.w5)} / {fmtRate(d?.windows?.w15)} / {fmtRate(d?.windows?.w60)}
           </div>
-          <div className="muted mono">tok/s</div>
+          <div className="tput-muted tput-mono">tok/s</div>
         </div>
         <div className="tput-card">
-          <div className="muted">活跃运行</div>
+          <div className="tput-muted">活跃运行</div>
           <div className="tput-card-val">{activeRuns.length}</div>
-          <div className="muted mono">工作：{conductorId || d?.conductorId || '—'}</div>
+          <div className="tput-muted tput-mono">工作：{conductorId || d?.conductorId || '—'}</div>
         </div>
       </div>
 
       <div className="tput-chart">
         <div className="tput-runs-head">
           <div className="tput-sec-title">最近 60s 吞吐曲线</div>
-          <div className="spacer" />
-          <span className="muted mono">
+          <div className="tput-spacer" />
+          <span className="tput-muted tput-mono">
             峰值 {fmtRate(maxRate)} tok/s · 粒度 {granSec}s
           </span>
         </div>
         {series.length ? (
           <>
             <Sparkline series={series} peak={peak} />
-            <div className="tput-axis-labels muted mono">
+            <div className="tput-axis-labels tput-muted tput-mono">
               <span>60s 前</span>
               <span>30s</span>
               <span>现在</span>
             </div>
           </>
         ) : (
-          <div className="muted" style={{ padding: 8 }}>
+          <div className="tput-muted" style={{ padding: 8 }}>
             暂无序列数据。
           </div>
         )}
@@ -225,8 +225,8 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
 
       <div className="tput-runs-head">
         <div className="tput-sec-title">活跃运行</div>
-        <div className="spacer" />
-        <span className="muted">{activeRuns.length} 个运行（运行中，或最近 60s 内有 usage 行）</span>
+        <div className="tput-spacer" />
+        <span className="tput-muted">{activeRuns.length} 个运行（运行中，或最近 60s 内有 usage 行）</span>
       </div>
       <div className="tput-table-wrap">
         <table className="tput-table">
@@ -242,7 +242,7 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
           <tbody>
             {activeRuns.length === 0 && (
               <tr>
-                <td colSpan={5} className="muted">
+                <td colSpan={5} className="tput-muted">
                   当前没有正在运行的任务。
                 </td>
               </tr>
@@ -255,9 +255,9 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
                 <td>
                   <span className={'tput-pill ' + (r.status || '')}>{STATUS_LABEL[r.status] || r.status || '—'}</span>
                 </td>
-                <td className="num mono">{fmtRate(r.tokensPerSec)}</td>
-                <td className="num mono">{fmtTokens(r.outputTokens)}</td>
-                <td className="muted">{fmtAgo(r.lastUsageAt)}</td>
+                <td className="num tput-mono">{fmtRate(r.tokensPerSec)}</td>
+                <td className="num tput-mono">{fmtTokens(r.outputTokens)}</td>
+                <td className="tput-muted">{fmtAgo(r.lastUsageAt)}</td>
               </tr>
             ))}
           </tbody>

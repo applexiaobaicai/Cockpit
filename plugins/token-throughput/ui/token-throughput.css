@@ -32,3 +32,14 @@
 .tput-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .tput-card { border: 1px solid var(--border); border-radius: 10px; background: var(--bg2); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
 .tput-card-val { font-size: 20px; font-weight: 700; color: var(--text); font-family: 'SF Mono', Menlo, monospace; }
+
+/* 宿主全局工具类在本插件内的独立副本（原 src/styles.css 同名规则，避免跨目录依赖） */
+.tput-spacer { flex: 1; }
+.tput-btn { border: 1px solid var(--border); background: var(--bg3); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
+.tput-btn:hover { border-color: var(--accent); }
+.tput-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tput-btn.small { padding: 3px 8px; font-size: 11px; }
+.tput-btn:disabled { opacity: .45; cursor: not-allowed; }
+.tput-muted { color: var(--text2); font-size: 12px; }
+.tput-mono { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; }
+.tput-err { color: #ff9a9a; font-size: 12px; padding: 6px 10px; }

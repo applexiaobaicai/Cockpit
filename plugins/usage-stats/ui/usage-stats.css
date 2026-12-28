@@ -12,3 +12,18 @@
 /* 面板标题行（原宿主 .sched-head/.sched-title 排版类在本插件内的独立副本，避免跨插件依赖） */
 .usage-head, .usage-runs-head { display: flex; align-items: center; gap: 8px; }
 .usage-sec-title { font-size: 15px; font-weight: 700; }
+
+/* 宿主全局工具类 / 宿主渲染类在本插件内的独立副本（原 src/styles.css 同名规则，避免跨目录依赖） */
+.usage-spacer { flex: 1; }
+.usage-btn { border: 1px solid var(--border); background: var(--bg3); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
+.usage-btn:hover { border-color: var(--accent); }
+.usage-btn.small { padding: 3px 8px; font-size: 11px; }
+.usage-btn:disabled { opacity: .45; cursor: not-allowed; }
+.usage-muted { color: var(--text2); font-size: 12px; }
+.usage-mono { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; }
+.usage-empty { color: var(--text2); text-align: center; padding: 60px; }
+.usage-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg3); color: var(--text2); }
+.usage-err { color: #ff9a9a; font-size: 12px; padding: 6px 10px; }
+.usage-metrics { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; font-size: 10.5px; }
+.usage-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg3); color: var(--text2); white-space: nowrap; }
+.usage-chip b { color: var(--text); font-weight: 600; font-family: 'SF Mono', Menlo, monospace; }

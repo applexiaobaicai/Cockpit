@@ -641,6 +641,7 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 /* Skills 中心 */
 .content.skills-mode { padding: 0; overflow: hidden; display: flex; min-height: 0; }
 .skills-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.skills-title { font-size: 15px; font-weight: 700; }
 .skills-err-bar { margin: 8px 14px 0; padding: 6px 10px; border: 1px solid rgba(239, 68, 68, .5); border-radius: 8px; background: rgba(239, 68, 68, .12); color: #ff9a9a; font-size: 12px; display: flex; align-items: center; gap: 8px; }
 .skills-warn { margin: 8px 14px 0; font-size: 11px; color: var(--yellow, #d9a84c); display: flex; flex-direction: column; gap: 2px; }
 .skills-list { width: 340px; flex: none; overflow-y: auto; border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 12px; }

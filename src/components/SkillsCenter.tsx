@@ -387,7 +387,7 @@ export default function SkillsCenter({
     <div className="skills-center plugin-center">
       <div className="plugin-center-head">
         <div>
-          <div className="sched-title">Skills 中心</div>
+          <div className="skills-title">Skills 中心</div>
           <div className="muted">
             核心 skills 位于 skills/（随 Git 版本化）；私有 skills 仅当前工作可见。启用的 skill 会注入 Agent 提示词。
           </div>
@@ -471,7 +471,7 @@ export default function SkillsCenter({
           {form ? (
             <div className="skills-editor">
               <div className="skills-editor-head">
-                <div className="sched-title">{form.isNew ? '新建 skill' : '编辑 skill'}</div>
+                <div className="skills-title">{form.isNew ? '新建 skill' : '编辑 skill'}</div>
                 <span className="pill">{formScopeLabel}</span>
                 {dirty && !saving && <span className="pill bad">未保存</span>}
                 <div className="spacer" />

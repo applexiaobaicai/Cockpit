@@ -34,7 +34,28 @@
 .sched-detail { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--bg3); border: 1px solid var(--border); }
 .sched-detail-main { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11px; }
 .sched-detail-pre { margin: 5px 0 0; font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--text2); background: rgba(0, 0, 0, .18); padding: 5px 7px; border-radius: 6px; max-height: 120px; overflow: auto; }
-.sched .pill.ok { color: var(--green); border-color: var(--green); }
-.sched .pill.bad { color: var(--red); border-color: var(--red); }
-.sched .pill.warn { color: var(--yellow, #d9a84c); border-color: var(--yellow, #d9a84c); }
-.sched .pill.run { color: var(--accent); border-color: var(--accent); }
+.sched .sched-pill.ok { color: var(--green); border-color: var(--green); }
+.sched .sched-pill.bad { color: var(--red); border-color: var(--red); }
+.sched .sched-pill.warn { color: var(--yellow, #d9a84c); border-color: var(--yellow, #d9a84c); }
+.sched .sched-pill.run { color: var(--accent); border-color: var(--accent); }
+
+/* 宿主全局工具类在本插件内的独立副本（原 src/styles.css 同名规则，避免跨目录依赖） */
+.sched-spacer { flex: 1; }
+.sched-btn { border: 1px solid var(--border); background: var(--bg3); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
+.sched-btn:hover { border-color: var(--accent); }
+.sched-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sched-btn.danger { color: var(--red); }
+.sched-btn.small { padding: 3px 8px; font-size: 11px; }
+.sched-btn:disabled { opacity: .45; cursor: not-allowed; }
+.sched-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.sched-card h3 { margin: 0 0 10px; font-size: 13px; }
+.sched-muted { color: var(--text2); font-size: 12px; }
+.sched-mono { font-family: 'SF Mono', Menlo, monospace; font-size: 12px; }
+.sched-empty { color: var(--text2); text-align: center; padding: 60px; }
+.sched-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--bg3); color: var(--text2); }
+.sched-pill.ok { background: #22432c; color: #8ee0a0; }
+.sched-pill.bad { background: #4a2525; color: #ff9a9a; }
+.sched-err { color: #ff9a9a; font-size: 12px; padding: 6px 10px; }
+label.sched-field { display: block; margin-bottom: 8px; }
+label.sched-field span { display: block; color: var(--text2); margin-bottom: 3px; font-size: 11px; }
+.sched-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
