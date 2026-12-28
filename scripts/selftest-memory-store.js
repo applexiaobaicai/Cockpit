@@ -13,11 +13,10 @@ const src = fs.readFileSync(libPath, 'utf8');
 const lib = require(libPath);
 const { MemoryStore, levelFactor, halfLife, rawWeight, normalizeWeights, recencyDecay, cueMatchScore, SCHEMA } = lib;
 
-let pass = 0;
+const { ok: harnessOk, summary } = require('./_harness');
 function ok(name, cond, extra) {
   assert(cond, `FAIL: ${name}${extra ? ' | ' + extra : ''}`);
-  pass += 1;
-  console.log(`PASS  ${name}${extra ? '  [' + extra + ']' : ''}`);
+  harnessOk(name, cond, extra);
 }
 function eq(name, got, exp) { ok(name, JSON.stringify(got) === JSON.stringify(exp), `got=${JSON.stringify(got)} exp=${JSON.stringify(exp)}`); }
 function approx(name, got, exp, eps) { ok(name, Math.abs(got - exp) <= (eps == null ? 1e-6 : eps), `got=${got} exp=${exp}`); }
@@ -366,4 +365,5 @@ fs.rmSync(tmpRoot, { recursive: true, force: true });
 ok('临时目录已清理（未触碰 ~/.cockpit）', beforeCleanup && !fs.existsSync(tmpRoot), tmpRoot);
 ok('测试全程未写入真实 ~/.cockpit', !tmpRoot.startsWith(path.join(os.homedir(), '.cockpit')));
 
-console.log(`\n全部通过：${pass} 项断言 PASS，退出码 0`);
+console.log('\n全部通过：');
+summary();
