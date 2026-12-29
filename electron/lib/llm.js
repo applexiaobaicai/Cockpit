@@ -330,9 +330,14 @@ async function streamChat(o = {}) {
   if (!s || !s.baseURL || !s.model) throw new Error('未配置模型 API（请先到「模型设置」选择模型）');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), o.timeoutMs || 120000);
+  let onOuterAbort = null;
   if (o.signal) {
     if (o.signal.aborted) ctrl.abort();
-    else o.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+    else {
+      // W8-M48：保留 handler 引用，finally 里摘除（正常结束未触发时 { once: true } 不会自动移除）
+      onOuterAbort = () => ctrl.abort();
+      o.signal.addEventListener('abort', onOuterAbort, { once: true });
+    }
   }
   const startedAt = Date.now();
   const body = {
@@ -535,6 +540,7 @@ async function streamChat(o = {}) {
     };
   } finally {
     clearTimeout(timer);
+    if (onOuterAbort) { try { o.signal.removeEventListener('abort', onOuterAbort); } catch { /* ignore */ } }
   }
 }
 
