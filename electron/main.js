@@ -679,6 +679,8 @@ function wire() {
 
 if (singleInstanceLock) app.whenReady().then(() => {
   migrateUserData();
+  // W12-5（M41）：userData 目录注入 store；必须早于任何 store.read()（orchestrator.init 会读配置）
+  store.init({ dir: app.getPath('userData') });
   try {
     orchestrator.init({
       userData: app.getPath('userData'),
