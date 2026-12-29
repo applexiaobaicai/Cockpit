@@ -10,6 +10,7 @@ import RunRow, { SubRunRow } from './RunRow';
 import Composer from './OrchestratorComposer';
 import { AttachmentView, type Attachment } from './OrchestratorAttachments';
 import { MessageRow, StreamingThinking, type Msg } from './OrchestratorMessages';
+import { errText, failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 const hasMultiConductors = () => typeof api()?.orchestrator?.conductors === 'function';
@@ -173,7 +174,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     try {
       await api().sessions.favToggle(id);
     } catch (e: any) {
-      toast('收藏操作失败：' + (e?.message || e), true);
+      failToast(toast, '收藏操作', e);
     }
   };
   const delSess = async (s: any) => {
@@ -188,7 +189,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       setSessSel((x: any) => (x && x.id === s.id ? null : x));
       loadSessions();
     } catch (e: any) {
-      toast('删除失败：' + (e?.message || e), true);
+      failToast(toast, '删除', e);
     }
   };
 
@@ -208,7 +209,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       await api().clip.write(id);
       toast('已复制会话ID：' + id);
     } catch (e: any) {
-      toast('复制失败：' + (e?.message || e), true);
+      failToast(toast, '复制', e);
     }
   };
 
@@ -259,7 +260,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       setLlmTestMsg('');
       setLlmNotice('');
     } catch (e: any) {
-      setLlmNotice('读取模型设置失败：' + (e?.message || e));
+      setLlmNotice('读取模型设置失败：' + errText(e));
     }
   };
 
@@ -326,7 +327,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       setLlmNotice('已保存，后续对话使用该模型');
       loadCurModel();
     } catch (e: any) {
-      setLlmNotice('保存失败：' + (e?.message || e));
+      setLlmNotice('保存失败：' + errText(e));
     } finally {
       setLlmSaving(false);
     }
@@ -752,7 +753,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       setEditingName(c.name || '');
       toast('已新建工作：' + (c.name || c.id));
     } catch (e: any) {
-      toast('新建工作失败：' + (e?.message || e), true);
+      failToast(toast, '新建工作', e);
     }
   };
 
@@ -777,7 +778,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       if (Array.isArray(r?.conductors)) setConductors(r.conductors);
     } catch (e: any) {
       setConductors(prev);
-      toast('排序失败：' + (e?.message || e), true);
+      failToast(toast, '排序', e);
     }
   };
 
@@ -903,7 +904,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       }
       toast('已归档工作：' + c.name);
     } catch (e: any) {
-      toast('删除失败：' + (e?.message || e), true);
+      failToast(toast, '删除', e);
     }
   };
 
@@ -970,7 +971,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       const extra = Array.isArray(r.warnings) && r.warnings.length ? '（警告：' + r.warnings.join('；') + '）' : '';
       toast((r.alreadyDeleted ? '工作数据已不存在（幂等）：' : '已彻底删除工作：') + c.name + extra);
     } catch (err: any) {
-      toast('彻底删除失败：' + (err?.message || err), true);
+      failToast(toast, '彻底删除', err);
     }
   };
 
@@ -1004,7 +1005,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       setShowArchive(false);
       toast('已恢复工作：' + (c.name || c.id));
     } catch (e: any) {
-      toast('恢复失败：' + (e?.message || e), true);
+      failToast(toast, '恢复', e);
     }
   };
 
@@ -1021,7 +1022,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
         scheduleScrollBottom(true);
         return true;
       } catch (e: any) {
-        toast('发送失败：' + (e?.message || e), true);
+        failToast(toast, '发送', e);
         setCurUser(null);
         return false;
       }
@@ -1069,7 +1070,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
         if (!s || s.runId !== runId) return prev;
         return { ...prev, [cid]: { ...s, active: true } };
       });
-      toast('中止失败：' + (e?.message || e), true);
+      failToast(toast, '中止', e);
     } finally {
       setAbortTurnBusy(false);
     }
@@ -1119,7 +1120,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       const n = res && Array.isArray(res.aborted) ? res.aborted.length : 1;
       toast(`已中止 ${n} 个运行中的任务（含其子树）`);
     } catch (e: any) {
-      toast('中止失败：' + (e?.message || e), true);
+      failToast(toast, '中止', e);
     }
   };
 
@@ -1153,7 +1154,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       }
       toast(`已中止 ${(res && (res.count ?? (res.aborted || []).length)) || 0} 个运行中的下级任务`);
     } catch (err: any) {
-      toast('中止失败：' + (err?.message || err), true);
+      failToast(toast, '中止', err);
     }
   };
 
@@ -1164,7 +1165,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       const t = await api().orchestrator.log(id);
       setLogText(String(t || '(空)'));
     } catch (e: any) {
-      setLogText('读取失败：' + (e?.message || e));
+      setLogText('读取失败：' + errText(e));
     }
   };
 
@@ -1187,7 +1188,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       toast('已交给工作拆解');
       setTimeout(() => loadMessages(cid, true), 500);
     } catch (e: any) {
-      toast('读取任务源失败：' + (e?.message || e), true);
+      failToast(toast, '读取任务源', e);
     }
   };
 
@@ -1296,7 +1297,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       if (newRunId) mergeSubTab(cid, { ...sub, runIds: [...(sub.runIds || []), newRunId] });
       loadStatus();
     } catch (e: any) {
-      toast('继续会话失败：' + (e?.message || e), true);
+      failToast(toast, '继续会话', e);
     }
   };
 
@@ -1998,7 +1999,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                         text: `请先调用 get_session_info 工具确认会话 ${sessSel.id}（标题：${sessSel.title}）属于哪个工程及其执行结果，然后在该会话内（dispatch_subagent 的 sessionId 参数）继续执行我后续提出的新任务。会话ID：${sessSel.id}`,
                       })
                       .then(() => toast('已交给工作处理该会话'))
-                      .catch((e: any) => toast('发送失败：' + (e?.message || e), true));
+                      .catch((e: any) => failToast(toast, '发送', e));
                   }}
                 >
                   交给工作
