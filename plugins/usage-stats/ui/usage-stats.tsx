@@ -109,7 +109,9 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
 
   useEffect(() => {
     load();
-    const off = api()?.orchestrator?.onUpdate?.(() => load(true));
+    const off = api()?.plugins?.onUpdate?.((e: any) => {
+      if (e && e.pluginId === 'usage-stats') load(true);
+    });
     const t = window.setInterval(() => load(true), 5000);
     return () => {
       if (typeof off === 'function') off();

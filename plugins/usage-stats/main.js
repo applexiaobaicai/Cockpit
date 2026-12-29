@@ -25,6 +25,22 @@ function pickRun(r) {
 }
 
 module.exports.activate = function activate(ctx) {
+  // 用量变化推送：每次采样与上一次比较，只有真的变了才 emit（宿主转发为 'plugin:update'，含 pluginId）；
+  // 首次采样只记基线不推送，避免与面板挂载时的首次 getUsage 互相触发。
+  let lastSig = null;
+  const emitIfChanged = (summary, runs) => {
+    try {
+      if (typeof ctx.emit !== 'function') return;
+      const sig = JSON.stringify([summary || null, runs || []]);
+      if (sig === lastSig) return;
+      const first = lastSig === null;
+      lastSig = sig;
+      if (!first) ctx.emit({ type: 'usage' });
+    } catch {
+      /* ignore */
+    }
+  };
+
   ctx.handle('getUsage', (payload) => {
     const opts = payload && typeof payload === 'object' ? payload : {};
     const conductorId = opts.conductorId ? String(opts.conductorId) : '';
@@ -37,6 +53,7 @@ module.exports.activate = function activate(ctx) {
     const limit = Number(opts.limit);
     if (Number.isFinite(limit) && limit > 0) runs = runs.slice(0, Math.floor(limit));
     const summary = ctx.usageSummary ? ctx.usageSummary(conductorId) : null;
+    emitIfChanged(summary, runs);
     if (opts.includeRuns === false) return { summary };
     return { summary, runs };
   });
