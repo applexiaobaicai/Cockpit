@@ -1,0 +1,6 @@
+{
+  "devServerPort": 5283,
+  "nvmNodeMajor": 20,
+  "busPort": 5272,
+  "defaultFePort": 5173
+}

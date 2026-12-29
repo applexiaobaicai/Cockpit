@@ -3,12 +3,15 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="$DIR/.dev.log"
-# 与 electron/lib/ports.js 的 DEV_SERVER_PORT 保持一致（npm script 里无法引用变量，这里用注释指向唯一数据源）
-PORT=5283
+# 端口 / Node 主版本取自根级 cockpit.config.json（W12-4 / M40 唯一数据源）；此处用 sed 解析，因为 nvm 还没加载
+PORT="$(sed -n 's/.*"devServerPort"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DIR/cockpit.config.json" | head -1)"
+[ -n "$PORT" ] || { echo "cockpit.config.json 缺少 devServerPort" >&2; exit 1; }
 
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-nvm use 20 --silent 2>/dev/null || true
+NODE_MAJOR="$(sed -n 's/.*"nvmNodeMajor"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DIR/cockpit.config.json" | head -1)"
+[ -n "$NODE_MAJOR" ] || { echo "cockpit.config.json 缺少 nvmNodeMajor" >&2; exit 1; }
+nvm use "$NODE_MAJOR" --silent 2>/dev/null || true
 
 cd "$DIR" || exit 1
 if [ ! -d node_modules ]; then
