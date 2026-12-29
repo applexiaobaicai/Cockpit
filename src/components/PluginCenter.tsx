@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getPanelComponent } from '../pluginUi';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -37,7 +38,7 @@ export default function PluginCenter({ toast }: { toast?: (msg: string, err?: bo
         return next;
       });
     } catch (e: any) {
-      if (!silent) toast?.('读取插件列表失败：' + (e?.message || e), true);
+      if (!silent) failToast(toast, '读取插件列表', e);
     } finally {
       setLoading(false);
     }
@@ -61,7 +62,7 @@ export default function PluginCenter({ toast }: { toast?: (msg: string, err?: bo
       if (Array.isArray(list)) setPlugins(list);
       toast?.(`${p.name} 已${enabled ? '启用' : '停用'}`);
     } catch (e: any) {
-      toast?.(`${enabled ? '启用' : '停用'}失败：` + (e?.message || e), true);
+      failToast(toast, enabled ? '启用' : '停用', e);
       load(true);
     } finally {
       setBusy((b) => ({ ...b, [p.id]: false }));
@@ -75,7 +76,7 @@ export default function PluginCenter({ toast }: { toast?: (msg: string, err?: bo
       if (Array.isArray(list)) setPlugins(list);
       toast?.('已重新扫描插件');
     } catch (e: any) {
-      toast?.('重新扫描失败：' + (e?.message || e), true);
+      failToast(toast, '重新扫描', e);
     } finally {
       setLoading(false);
     }
