@@ -8,6 +8,7 @@ import type { ResumeItem } from './SessionPicker';
 import GitDrawer from './GitDrawer';
 import Splitter from './Splitter';
 import OpenTargetsButton from './OpenTargetsButton';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -476,7 +477,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
         setTimeout(() => applyFit(s.id), 1600);
         toast((isAgentKind(kind) ? '已启动 ' + (AGENT_TITLE[kind] || kind) : '已打开 Shell') + '：' + where);
       } catch (e: any) {
-        toast('打开终端失败：' + (e?.message || e), true);
+        failToast(toast, '打开终端', e);
       }
     },
     [createSession, refresh, focusSession, toast, project, applyFit],
@@ -496,7 +497,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
             await api().tools.openEditor(cwd, 'cursor');
             cursorN += 1;
           } catch (e: any) {
-            toast('打开 Cursor 失败：' + (e?.message || e), true);
+            failToast(toast, '打开 Cursor ', e);
           }
           continue;
         }
@@ -515,7 +516,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
           });
           termN += 1;
         } catch (e: any) {
-          toast('恢复会话失败：' + (e?.message || e), true);
+          failToast(toast, '恢复会话', e);
         }
       }
       await refresh();
@@ -729,7 +730,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
           try {
             last = await createSession({ kind: r.kind || 'opencode', launch: r.launch, title: r.title, cwd: r.cwd });
           } catch (e: any) {
-            toast('恢复会话失败：' + (e?.message || e), true);
+            failToast(toast, '恢复会话', e);
           }
         }
         await refresh();
@@ -795,7 +796,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
       }
       await reloadFavs();
     } catch (e: any) {
-      toast('操作失败：' + (e?.message || e), true);
+      failToast(toast, '操作', e);
     }
   };
 
