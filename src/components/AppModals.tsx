@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Modal } from './Modal';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -202,7 +203,7 @@ export function PortBadge({
         toast?.(`端口 ${port} 仍被占用` + (r?.remaining?.[0] ? `：${r.remaining[0].process} pid ${r.remaining[0].pid}` : ''), true);
       }
     } catch (e: any) {
-      toast?.('释放失败：' + (e?.message || e), true);
+      failToast(toast, '释放', e);
     } finally {
       setBusy(false);
     }
