@@ -188,6 +188,9 @@ function lastEventAt(events) {
 // 工作根目录：由宿主 ctx.orchestratorRoot() 注入（缺省回退 ~/.cockpit/orchestrator）
 let HOST_ORCH_ROOT = '';
 
+// 宿主 ctx 引用（activate 时注入）：主路径走 ctx.logsDir()/ctx.activeConductorId()，旧宿主无这两个方法时回退磁盘布局
+let HOST_CTX = null;
+
 function defaultOrchRoot() {
   return HOST_ORCH_ROOT || path.join(os.homedir(), '.cockpit', 'orchestrator');
 }
@@ -206,12 +209,16 @@ function readActiveConductorId() {
 function resolveConductorId(payload) {
   const given = payload && payload.conductorId !== undefined && payload.conductorId !== null ? String(payload.conductorId).trim() : '';
   if (given) return given;
+  if (HOST_CTX && typeof HOST_CTX.activeConductorId === 'function') {
+    const v = HOST_CTX.activeConductorId();
+    if (v) return String(v);
+  }
   return readActiveConductorId() || 'conductor';
 }
 
 /**
  * 日志目录：优先由 run.resultFile 反推（publicRun 的 resultFile = <logsDir>/<runId>.result.txt，orchestrator.js:227-229），
- * 否则回退 orchestrator 默认 logs 目录（orchestrator.js:113-114）。
+ * 其次取宿主 ctx.logsDir()，再回退 orchestrator 默认 logs 目录（orchestrator.js:113-114）。
  */
 function resolveLogsDir(runs) {
   for (const r of Array.isArray(runs) ? runs : []) {
@@ -220,6 +227,10 @@ function resolveLogsDir(runs) {
     if (rf) return path.dirname(rf);
     const lp = typeof r.logPath === 'string' ? r.logPath : '';
     if (lp) return path.dirname(lp);
+  }
+  if (HOST_CTX && typeof HOST_CTX.logsDir === 'function') {
+    const d = HOST_CTX.logsDir();
+    if (d) return d;
   }
   return path.join(defaultOrchRoot(), 'logs');
 }
@@ -350,6 +361,8 @@ function buildResult(payload, runsOf) {
 }
 
 module.exports.activate = function activate(ctx) {
+  // 宿主 ctx 引用：日志目录与活跃工作 id 主路径走 ctx（旧宿主无对应方法时回退磁盘布局）
+  HOST_CTX = ctx || null;
   // 宿主下发的数据根 / [usage] 行格式（缺省则沿用本文件默认值）
   const hostRoot = ctx && typeof ctx.orchestratorRoot === 'function' ? ctx.orchestratorRoot() : '';
   if (hostRoot) HOST_ORCH_ROOT = String(hostRoot);

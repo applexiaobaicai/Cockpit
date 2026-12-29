@@ -249,6 +249,10 @@ class PluginManager {
         const root = this.orchestrator && this.orchestrator.root;
         return root || path.join(os.homedir(), '.cockpit', 'orchestrator');
       },
+      // 宿主日志目录（避免插件自行拼 ~/.cockpit/orchestrator/logs）
+      logsDir: () => (this.orchestrator && this.orchestrator.logsDir) || '',
+      // 当前活跃工作 id（避免插件直读 conductors.json）
+      activeConductorId: () => (this.orchestrator && this.orchestrator.conductorId) || '',
       // 记忆口径常量（唯一真值：electron/lib/memory-store.js DEFAULT_OPTS）
       memoryConstants: () => ({
         budgetChars: memoryStore.DEFAULT_OPTS.budgetChars,
