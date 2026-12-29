@@ -1202,7 +1202,7 @@ class Orchestrator extends EventEmitter {
       const it = this.memoryFor(c.id || cid);
       const store = it && typeof it._store === 'function' ? it._store() : null;
       if (store) mem.entries = store.consolidate(mem.entries, { now }).entries;
-      else for (const e of hit) e.rawWeight = memoryStore.rawWeight(e, now, {});
+      else for (const e of hit) e.rawWeight = memoryBridge.rawWeightOf(e, now);
       mem.updatedAt = now;
       this.saveConductorMemory(c);
       return hit;
@@ -1296,7 +1296,7 @@ class Orchestrator extends EventEmitter {
     // p_i 小者先降级/淘汰；差值 ≤ 舍入误差界（5e-7×条数，normalizeWeights 末项浮点修正）视为同权 →
     // 按 level 升序 → 原顺序（越早越先淡化，旧数据等权时保持原 FIFO 行为）
     const now = Date.now();
-    const ps = memoryStore.normalizeWeights(entries.map((e) => memoryStore.rawWeight(e, now, {})));
+    const ps = memoryBridge.normalizeWeightsOf(entries.map((e) => memoryBridge.rawWeightOf(e, now)));
     const pEps = 5e-7 * Math.max(1, entries.length);
     const order = entries.map((e, i) => i).sort((a, b) =>
       (Math.abs(ps[a] - ps[b]) <= pEps ? 0 : ps[a] - ps[b]) ||

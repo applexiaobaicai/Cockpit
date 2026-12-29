@@ -19,7 +19,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { MemoryStore } = require('./memory-store');
+const { MemoryStore, rawWeight, normalizeWeights } = require('./memory-store');
 
 const ACTIVATION_BUDGET_CHARS = 6000; // 文档 §5 / §11
 const MAX_ACTIVATED_FRAGMENTS = 3;    // 文档 §5 / §11
@@ -569,10 +569,21 @@ class MemoryManager {
   }
 }
 
+// 门面转发：权重计算（唯一真值 memory-store.rawWeight / normalizeWeights，参数口径不变）
+function rawWeightOf(memory, now) {
+  return rawWeight(memory, now, {});
+}
+
+function normalizeWeightsOf(items) {
+  return normalizeWeights(items);
+}
+
 module.exports = {
   MemoryIntegration,
   MemoryManager,
   createManager: (opts) => new MemoryManager(opts),
+  rawWeightOf,
+  normalizeWeightsOf,
   buildTaskCues,
   buildTurnCues,
   detectEmphasis,
