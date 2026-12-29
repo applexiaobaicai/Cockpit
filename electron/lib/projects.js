@@ -260,6 +260,157 @@ function frontendConfigPaths(frontendDir) {
   };
 }
 
+// W8-M49：localConfig 只按「字面量」解析，不执行工作区里的任意代码。
+// 做法：把对象字面量转成严格 JSON 文本（去注释、标识符/数字键补双引号、单引号字符串转双引号、去尾逗号），
+// 再交给 JSON.parse；遇到函数/表达式/模板字符串/变量引用等非字面量内容一律抛错（调用方按“解析 localConfig 失败”处理）。
+function literalObjectToJson(src) {
+  const s = String(src == null ? '' : src);
+  let i = 0;
+  const fail = (msg) => {
+    throw new Error(msg);
+  };
+  const skip = () => {
+    for (;;) {
+      const c = s[i];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\uFEFF') {
+        i++;
+        continue;
+      }
+      if (c === '/' && s[i + 1] === '/') {
+        while (i < s.length && s[i] !== '\n') i++;
+        continue;
+      }
+      if (c === '/' && s[i + 1] === '*') {
+        const end = s.indexOf('*/', i + 2);
+        if (end < 0) fail('注释未闭合');
+        i = end + 2;
+        continue;
+      }
+      return;
+    }
+  };
+  // 读一个字符串字面量（单引号/双引号），返回解码后的值
+  const readString = () => {
+    const quote = s[i];
+    i++;
+    let val = '';
+    while (i < s.length) {
+      const c = s[i];
+      if (c === '\n') fail('字符串未闭合');
+      if (c === quote) {
+        i++;
+        return val;
+      }
+      if (c !== '\\') {
+        val += c;
+        i++;
+        continue;
+      }
+      const e = s[i + 1];
+      i += 2;
+      if (e === 'n') val += '\n';
+      else if (e === 't') val += '\t';
+      else if (e === 'r') val += '\r';
+      else if (e === 'b') val += '\b';
+      else if (e === 'f') val += '\f';
+      else if (e === 'v') val += '\v';
+      else if (e === 'x') {
+        val += String.fromCharCode(parseInt(s.substr(i, 2), 16));
+        i += 2;
+      } else if (e === 'u') {
+        val += String.fromCharCode(parseInt(s.substr(i, 4), 16));
+        i += 4;
+      } else if (e === '\n') {
+        /* 续行 */
+      } else val += e;
+    }
+    return fail('字符串未闭合');
+  };
+  const readKey = () => {
+    skip();
+    const c = s[i];
+    if (c === "'" || c === '"') return readString();
+    const m = /^(?:-?\d+(?:\.\d+)?|[A-Za-z_$][\w$]*)/.exec(s.slice(i));
+    if (!m) return fail('对象键不是字面量');
+    i += m[0].length;
+    return m[0];
+  };
+  const readValue = () => {
+    skip();
+    const c = s[i];
+    if (c === undefined) return fail('内容不完整');
+    if (c === '{') {
+      i++;
+      return '{' + readObject() + '}';
+    }
+    if (c === '[') {
+      i++;
+      return '[' + readArray() + ']';
+    }
+    if (c === "'" || c === '"') return JSON.stringify(readString());
+    if (c === '`') return fail('不支持模板字符串');
+    const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[A-Za-z_$][\w$]*)/.exec(s.slice(i));
+    if (!m) return fail('不支持的表达式');
+    const tok = m[0];
+    i += tok.length;
+    if (tok === 'true' || tok === 'false' || tok === 'null') return tok;
+    if (/^-?\d/.test(tok)) return String(Number(tok));
+    return fail('不支持的引用：' + tok);
+  };
+  const readObject = () => {
+    const parts = [];
+    for (;;) {
+      skip();
+      if (s[i] === '}') {
+        i++;
+        return parts.join(',');
+      }
+      if (s[i] === undefined) fail('对象未闭合');
+      const key = readKey();
+      skip();
+      if (s[i] !== ':') fail('缺少冒号');
+      i++;
+      parts.push(JSON.stringify(key) + ':' + readValue());
+      skip();
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      if (s[i] === '}') {
+        i++;
+        return parts.join(',');
+      }
+      fail('对象内容不合法');
+    }
+  };
+  const readArray = () => {
+    const parts = [];
+    for (;;) {
+      skip();
+      if (s[i] === ']') {
+        i++;
+        return parts.join(',');
+      }
+      if (s[i] === undefined) fail('数组未闭合');
+      parts.push(readValue());
+      skip();
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      if (s[i] === ']') {
+        i++;
+        return parts.join(',');
+      }
+      fail('数组内容不合法');
+    }
+  };
+  const json = readValue();
+  skip();
+  if (i < s.length) fail('字面量之后还有多余内容');
+  return json;
+}
+
 function readFrontendConfig(frontendDir) {
   if (!frontendDir) return null;
   const { local, envLocal } = frontendConfigPaths(frontendDir);
@@ -269,7 +420,7 @@ function readFrontendConfig(frontendDir) {
   let envs = [];
   if (objText) {
     try {
-      const obj = new Function('return (' + objText + ')')();
+      const obj = JSON.parse(literalObjectToJson(objText));
       envs = Object.entries(obj).map(([key, val]) => ({ key, ...val }));
     } catch (e) {
       return { available: true, path: local, error: '解析 localConfig 失败: ' + e.message, envs: [] };
