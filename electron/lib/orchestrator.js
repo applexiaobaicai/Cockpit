@@ -19,6 +19,7 @@ const tools = require('./tools');
 const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
 const opencodeDb = require('./opencode-db');
+const sessionFavs = require('./session-favs');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -2772,31 +2773,15 @@ class Orchestrator extends EventEmitter {
 
   // ---- 全局会话收藏（会话库）----
   sessFavList() {
-    const list = store.read().sessFavs || [];
-    return Array.isArray(list) ? list : [];
+    return sessionFavs.list(store);
   }
   sessFavToggle(id) {
-    const sid = String(id || '').trim();
-    if (!sid) return { fav: false };
-    const list = this.sessFavList();
-    const next = list.includes(sid) ? list.filter((x) => x !== sid) : [...list, sid];
-    store.patch({ sessFavs: next });
-    this.send('sessfav:changed', { id: sid, fav: next.includes(sid) });
-    return { fav: next.includes(sid) };
+    return sessionFavs.toggle(store, id, (payload) => this.send('sessfav:changed', payload));
   }
 
   // 删除一个 OpenCode 会话（opencode 官方命令）
   async sessionDelete(id) {
-    const sid = String(id || '').trim();
-    if (!sid) return { ok: false, error: '缺少会话ID' };
-    const bin = await this.loginWhich('opencode');
-    if (!bin) return { ok: false, error: '未找到 opencode' };
-    return new Promise((resolve) => {
-      execFile(bin, ['session', 'delete', sid], { timeout: 20000 }, (err, stdout, stderr) => {
-        if (err) return resolve({ ok: false, error: String(stderr || err.message || '').slice(0, 300) });
-        resolve({ ok: true });
-      });
-    });
+    return sessionFavs.removeSession((name) => this.loginWhich(name), id);
   }
 
   // 根据会话ID查询会话归属工程 / 标题 / Todo / 最近消息（供工作确认某个既有会话）
