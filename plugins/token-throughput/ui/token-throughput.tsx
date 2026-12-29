@@ -118,7 +118,8 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
           conductorId: cid || undefined,
           window: windowSec,
         })) as ThroughputResult | null;
-        setData(r || null);
+        // 值未变化就不 setState（避免每 2s 一次无意义重渲染）
+        setData((prev) => (JSON.stringify(prev) === JSON.stringify(r || null) ? prev : (r || null)));
         setErr('');
       } catch (e: any) {
         const msg = String(e?.message || e);
@@ -133,7 +134,9 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
 
   useEffect(() => {
     load();
-    const off = api().plugins.onUpdate(() => load(true));
+    const off = api().plugins.onUpdate((e: any) => {
+      if (e && e.pluginId === 'token-throughput') load(true);
+    });
     return () => {
       if (typeof off === 'function') off();
     };

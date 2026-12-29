@@ -35,16 +35,14 @@ export default function OrchestratorHeaderThroughput({ conductorId }: { conducto
       }
     };
     fetchTps();
-    const timer = window.setInterval(fetchTps, 2000);
     try {
       const plugins = api()?.plugins;
-      if (plugins && typeof plugins.onUpdate === 'function') offUpdate = plugins.onUpdate(() => { fetchTps(); });
+      if (plugins && typeof plugins.onUpdate === 'function') offUpdate = plugins.onUpdate((e: any) => { if (e && e.pluginId === 'token-throughput') fetchTps(); });
     } catch {
       /* ignore */
     }
     return () => {
       alive = false;
-      window.clearInterval(timer);
       try {
         if (typeof offUpdate === 'function') offUpdate();
       } catch {
