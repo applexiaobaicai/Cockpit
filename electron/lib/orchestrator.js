@@ -3388,25 +3388,10 @@ class Orchestrator extends EventEmitter {
       }
       run.sessionId = sid;
       run.result = text || run.result;
-      const finalText = String(run.result || '');
-      const emptyOutput = !finalText.trim();
-      // 空输出不得标 done（空跑一律 error + 诊断）；仅退出码 0 且有最终文本才算 done
-      run.status = code === 0 && !emptyOutput ? 'done' : 'error';
-      if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
-      if (emptyOutput) {
-        const diag = this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run));
-        run.error = `${run.error ? run.error + '；' : '模型返回空内容（无文本且无可用工具结果）：'}${diag}`;
-      }
-      run.endedAt = Date.now();
-      this.onRunFinished(run);
+      this.finishRunChild(run, code);
     };
     child.on('error', (e) => {
-      if (run.status === 'running') {
-        run.status = 'error';
-        run.error = String(e.message || e);
-        run.endedAt = Date.now();
-      }
-      this.onRunFinished(run);
+      this.finishRunChild(run, null, e);
     });
     child.on('exit', (code) => {
       finish(code).catch((e) => {
@@ -3458,29 +3443,38 @@ class Orchestrator extends EventEmitter {
     child.stderr && child.stderr.on('data', capture);
     child.on('exit', (code) => {
       try { fs.closeSync(fd); } catch { /* ignore */ }
-      if (run.status === 'running') {
-        const finalText = String(run.result || '');
-        const emptyOutput = !finalText.trim();
-        // 空输出不得标 done（空跑一律 error + 诊断）；仅退出码 0 且有文本才算 done
-        run.status = code === 0 && !emptyOutput ? 'done' : 'error';
-        run.endedAt = Date.now();
-        if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
-        if (emptyOutput) {
-          const diag = this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run));
-          run.error = `${run.error ? run.error + '；' : '模型返回空内容（无文本且无可用工具结果）：'}${diag}`;
-        }
-      }
-      this.onRunFinished(run);
+      this.finishRunChild(run, code);
     });
     child.on('error', (e) => {
       try { fs.closeSync(fd); } catch { /* ignore */ }
+      this.finishRunChild(run, null, e);
+    });
+  }
+
+  // 收尾判定唯一实现（供 dispatchOpenCode / dispatchCli 共用）
+  finishRunChild(run, code, err) {
+    if (err) {
       if (run.status === 'running') {
         run.status = 'error';
-        run.error = String(e.message || e);
+        run.error = String(err.message || err);
         run.endedAt = Date.now();
       }
       this.onRunFinished(run);
-    });
+      return;
+    }
+    if (run.status === 'running') {
+      const finalText = String(run.result || '');
+      const emptyOutput = !finalText.trim();
+      // 空输出不得标 done（空跑一律 error + 诊断）；仅退出码 0 且有最终文本才算 done
+      run.status = code === 0 && !emptyOutput ? 'done' : 'error';
+      run.endedAt = Date.now();
+      if (code !== 0) run.error = run.error || (code === null ? '进程被信号终止（未返回退出码）' : `进程退出码 ${code}`);
+      if (emptyOutput) {
+        const diag = this.diagnoseEmptyRun(run, this.readRunLogForDiagnosis(run));
+        run.error = `${run.error ? run.error + '；' : '模型返回空内容（无文本且无可用工具结果）：'}${diag}`;
+      }
+    }
+    this.onRunFinished(run);
   }
 
   readRunLogForDiagnosis(run) {
