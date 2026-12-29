@@ -1362,12 +1362,6 @@ class Orchestrator extends EventEmitter {
     if (!c.memory) c.memory = emptyConductorMemory();
     const mem = c.memory;
     const n = full.length;
-    // 模型视图（带缓存）：超大工具结果/超长回复仅在此处压缩一次，后续请求直接复用缓存与长度，
-    // 不会每个请求都重新序列化整段原始历史（10MB 原文只做一次视图转换）
-    const viewEntries = full.map((m) => modelViewEntry(m, false));
-    const views = viewEntries.map((e) => e.out);
-    const viewSizes = new Array(n + 1).fill(0);
-    for (let i = n - 1; i >= 0; i--) viewSizes[i] = viewSizes[i + 1] + viewEntries[i].len;
     const boundaries = [];
     for (let i = 0; i < n; i++) {
       if (i === 0 || full[i].role === 'user') boundaries.push(i);
@@ -1377,6 +1371,15 @@ class Orchestrator extends EventEmitter {
       const prev = boundaries.filter((b) => b <= folded);
       folded = prev.length ? prev[prev.length - 1] : 0;
     }
+    // 模型视图（带缓存）：超大工具结果/超长回复仅在此处压缩一次，后续请求直接复用缓存与长度，
+    // 不会每个请求都重新序列化整段原始历史（10MB 原文只做一次视图转换）
+    // W8-M44：折叠区（下标 < foldedBase）不会进模型上下文，只对未被折叠的区间做视图映射；
+    // views / viewEntries 从 foldedBase 起建索引，下面按 folded - foldedBase 取近景窗口
+    const foldedBase = folded;
+    const viewEntries = full.slice(foldedBase).map((m) => modelViewEntry(m, false));
+    const views = viewEntries.map((e) => e.out);
+    const viewSizes = new Array(n + 1).fill(0);
+    for (let i = n - 1; i >= foldedBase; i--) viewSizes[i] = viewSizes[i + 1] + viewEntries[i - foldedBase].len;
     if (boundaries.length) {
       let target = null;
       // 以“模型视图大小”选择近景窗口：只要近景 <= 预算就尽量保留最近的完整回合
@@ -1400,7 +1403,7 @@ class Orchestrator extends EventEmitter {
         folded = target;
       }
     }
-    let recentViews = views.slice(folded);
+    let recentViews = views.slice(folded - foldedBase);
     let total = viewSizes[folded] || 0;
     if (total > RECENT_CONTEXT_CHARS) {
       // 当前轮过长：先用更紧的视图压缩（工具结果 ~1KB、助手回复 ~3.5KB）
