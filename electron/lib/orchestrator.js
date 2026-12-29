@@ -20,12 +20,12 @@ const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
 const opencodeDb = require('./opencode-db');
 const sessionFavs = require('./session-favs');
-const { handleBusRequest } = require('./bus-routes');
 const agentRegistry = require('./agent-registry');
 const dbBlock = require('./orchestrator/db');
 const conductorStore = require('./orchestrator/conductor-store');
 const dispatchBlock = require('./orchestrator/dispatch');
 const { MAX_TAIL, killRunChild } = dispatchBlock;
+const busBlock = require('./orchestrator/bus');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -3800,39 +3800,13 @@ class Orchestrator extends EventEmitter {
   }
 
   // ---------- 本地派发总线（供工作用 curl 调用）----------
+  // W12-3(M8)：startBus / readBody / onBusRequest 外迁到 ./orchestrator/bus.js（同名转发，签名/返回值不变）
   async startBus() {
-    if (this.bus) return;
-    const port = await this.freePort(5272);
-    const base = `http://127.0.0.1:${port}`;
-    const srv = http.createServer((req, res) => this.onBusRequest(req, res));
-    // W4-3（M24）：listen 失败不再静默吞掉
-    srv.on('error', (e) => {
-      const msg = String((e && e.message) || e);
-      console.error('[bus] listen 失败：', msg);
-      this.emit('bus-error', { port, error: msg });
-    });
-    srv.listen(port, '127.0.0.1', () => {
-      this.bus = { server: srv, port, base };
-      this.emit('bus-ready');
-    });
+    return busBlock.startBus.call(this);
   }
 
   readBody(req) {
-    return new Promise((resolve) => {
-      let data = '';
-      req.on('data', (c) => {
-        data += c;
-        if (data.length > 1e6) req.destroy();
-      });
-      req.on('end', () => {
-        try {
-          resolve(data ? JSON.parse(data) : {});
-        } catch {
-          resolve({});
-        }
-      });
-      req.on('error', () => resolve({}));
-    });
+    return busBlock.readBody.call(this, req);
   }
 
   // W12-1（M9 / 决策 1 = B）：总线路由表与统一鉴权中间件外迁到 ./bus-routes.js。
@@ -3854,8 +3828,9 @@ class Orchestrator extends EventEmitter {
     return { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun };
   }
 
+  // W12-3(M8)：总线伺服外迁到 ./orchestrator/bus.js（同名转发，签名/返回值不变）
   async onBusRequest(req, res) {
-    return handleBusRequest(this, req, res, { readBody: (r) => this.readBody(r) });
+    return busBlock.onBusRequest.call(this, req, res);
   }
 
   shutdown() {
