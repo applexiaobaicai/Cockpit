@@ -42,7 +42,6 @@ const { BUS_PORT } = require('./ports');
  */
 
 const CHECK_INTERVAL = 3000;
-const MAX_TASK_DEPTH = 6;
 const MAX_WAKE_CHAIN = 10;
 // 空响应（无文本 + 无工具调用 + 无推理）自动重试：次数上限与退避基数（第 n 次重试等待 n×基数）
 const EMPTY_RESPONSE_MAX_RETRIES = 2;
@@ -2580,156 +2579,9 @@ class Orchestrator extends EventEmitter {
     return `\n\n---\n## Cockpit 任务协作协议（当前任务节点 ${run.id}）\n你是任务网络中的下级任务节点（父任务：${parent}）。本任务网络属于当前工作（${run.conductorId || 'conductor'}），下列协作地址已内嵌仅属于本工作的隔离令牌：只能查看/派发/回调同一工作下的任务，其他工作的任务不可见也不可操作。\n- 查看本工作下的任务列表/状态：curl -s "${u('/cockpit/runs')}"\n- 派生下级下级任务（必须带 parentId=${run.id}；默认完成后回调给你；可用 callbackTo 指定 parent / conductor / 同工作的其他任务id）：\n  curl -s -X POST "${u('/cockpit/dispatch')}" -H 'content-type: application/json' -d '{"parentId":"${run.id}","project":"/绝对/项目/路径","tool":"opencode","title":"下级任务标题","prompt":"完整任务说明与验收标准","callbackTo":"parent"}'\n- 向其他任务或工作发送回调（仅限同一工作；可唤醒目标任务继续处理；目标任务运行中时回调会排队，结束后投递）：\n  curl -s -X POST "${u('/cockpit/callback')}" -H 'content-type: application/json' -d '{"from":"${run.id}","target":"具体任务id|parent|conductor","summary":"回调内容/结果摘要"}'\n- 读取本工作下某任务日志：curl -s "${u('/cockpit/run', 'id=run_xxx')}"\n- 中止自己派生的任务（默认级联其全部子孙；body 传 "cascade":false 只中止该 run）：curl -s -X POST "${u('/cockpit/abort')}" -H 'content-type: application/json' -d '{"id":"<runId>"}'\n说明：callbackTo/target 支持 parent（父任务）、conductor（本工作）或同一工作下任意已有任务 id；不要使用不带 token 的旧地址。派发下级后你可以先结束当前回合，不要轮询等待；下级完成回调会自动唤醒你继续处理。工具调用若因权限被拒绝（如 bash 的 workdir 指向项目目录外），请改用项目目录内 workdir 重试，或在最终回答中明确说明失败原因后收尾，不得无输出静默结束。\n`;
   }
 
-  async dispatch({ project, tool, prompt, title, source, sessionId, parentId, parentRunId, callbackTo, callbackTarget, depthOverride, wakeDepth, conductorId } = {}) {
-    const proj = String(project || '').trim();
-    const txt = String(prompt || '').trim();
-    const useTool = String(tool || 'direct').trim() || 'direct';
-    const legacy = this.legacyCliEnabled();
-    const directMode = !legacy || useTool === 'direct';
-    if (!proj || !path.isAbsolute(proj)) throw new Error('project 必须是绝对路径');
-    if (!txt) throw new Error('缺少 prompt');
-    try {
-      if (!fs.statSync(proj).isDirectory()) throw new Error('project 不是目录');
-    } catch {
-      throw new Error('project 目录不存在：' + proj);
-    }
-    if (!directMode) {
-      const tools = await this.detectTools();
-      if (!tools.find((t) => t.id === useTool)) throw new Error('工具不可用：' + useTool);
-    }
-
-    const pid = parentId || parentRunId || null;
-    let parent = null;
-    if (pid) {
-      parent = this.runs.get(String(pid));
-      if (!parent) throw new Error('父任务不存在：' + pid);
-    }
-    const depth = typeof depthOverride === 'number' ? depthOverride : parent ? (parent.depth || 0) + 1 : 0;
-    if (depth > MAX_TASK_DEPTH) throw new Error('任务嵌套层级超过上限（' + MAX_TASK_DEPTH + ' 层）');
-    // 隔离：下级任务强制归属父任务所在的工作，不能跨工作派发
-    let cid = conductorId ? String(conductorId) : '';
-    if (parent) {
-      const pCid = String(parent.conductorId || 'conductor');
-      if (cid && cid !== pCid) throw new Error('下级任务必须归属父任务所在的工作（已隔离）');
-      cid = pCid;
-    }
-    if (cid) {
-      if (!this.conductors.has(cid)) throw new Error('工作不存在或已归档：' + cid);
-    } else {
-      cid = this.resolveConductorId('');
-    }
-    const wantedSessionId = sessionId ? String(sessionId).trim() : '';
-    if (wantedSessionId && (!/^[A-Za-z0-9_.-]+$/.test(wantedSessionId) || wantedSessionId === '.' || wantedSessionId === '..')) {
-      throw new Error('sessionId 字符非法：' + wantedSessionId);
-    }
-    if (wantedSessionId) {
-      const owners = this.sessionOwners(wantedSessionId);
-      if (owners.size && !owners.has(cid)) throw new Error('该会话属于其他工作（已隔离），不能跨工作续跑');
-    }
-
-    const id = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const rawCb = callbackTo !== undefined && callbackTo !== null && callbackTo !== '' ? callbackTo : callbackTarget;
-    let targets = Array.isArray(rawCb) ? rawCb.map((x) => String(x).trim()).filter(Boolean) : rawCb ? [String(rawCb).trim()] : [];
-    if (!targets.length) targets = [parent ? parent.id : 'conductor'];
-    targets = [...new Set(targets)].map((t) => {
-      if (t === 'parent') return parent ? parent.id : 'conductor';
-      // 兼容旧别名 '主Agent'（旧会话/旧日志里的回调目标写法）
-      if (t === 'conductor' || t === 'main' || t === 'root' || t === '主Agent' || t === '工作') return 'conductor';
-      if (t === id) throw new Error('回调目标不能是自身');
-      const targetRun = this.runs.get(t);
-      if (!targetRun) throw new Error('回调目标不存在：' + t);
-      if (String(targetRun.conductorId || 'conductor') !== cid) throw new Error('回调目标不属于当前工作（已隔离）');
-      return t;
-    });
-
-    const runSessionId = directMode
-      ? wantedSessionId || `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-      : wantedSessionId || null;
-    const run = {
-      id,
-      title: String(title || txt.slice(0, 40) || '下级任务').slice(0, 80),
-      project: proj,
-      // 直连模式下 tool 统一为 direct（requestedTool 保留调用方原始值，如 opencode）；
-      // 旧调用方传 tool:"opencode" 在默认直连模式下同样走模型直连，不再 spawn CLI。
-      tool: directMode ? 'direct' : useTool,
-      requestedTool: useTool,
-      mode: directMode ? 'direct' : 'cli',
-      prompt: txt,
-      execPrompt: txt,
-      source: source || null,
-      parentId: parent ? parent.id : null,
-      rootId: cid,
-      conductorId: cid,
-      depth,
-      callbackTargets: targets,
-      callbacks: [],
-      wakeDepth: wakeDepth || 0,
-      resumeSessionId: wantedSessionId || null,
-      status: 'running',
-      startedAt: Date.now(),
-      endedAt: null,
-      result: '',
-      error: '',
-      sessionId: runSessionId,
-      pid: null,
-      child: null,
-      usage: null,
-      abortController: null,
-    };
-    let coreSkills = '';
-    try {
-      coreSkills = skills.renderForPrompt(cid, {
-        forSubagent: true,
-        // 任务分类上下文：让 appliesTo 受限的 skill（design-patterns）只在编程/设计任务注入
-        taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool },
-      });
-    } catch {
-      coreSkills = '';
-    }
-    // 记忆碎片（T2）：新任务建碎片（续跑/回调唤醒只挂靠原碎片，不重复建）；
-    // 上下文注入改为按任务相关性甄别出的激活块（project / runId / 标题关键词级匹配，
-    // ≤6000 字符、最多 3 个碎片），不再把工作全量内容塞给下级任务
-    let activationBlock = '';
-    let isResumeRun = false;
-    try {
-      const mem = this.memoryFor(cid);
-      if (mem) {
-        isResumeRun = !!(source === 'callback' && parent && (parent.fragmentTaskId || parent.fragmentId));
-        if (isResumeRun) mem.recordTask(run, { resumeFromTaskId: parent.fragmentTaskId || parent.fragmentId });
-        else mem.recordTask(run, { parentFragmentId: parent ? parent.fragmentId : undefined });
-        activationBlock = isResumeRun
-          ? mem.taskActivation(run, { reason: 'wake', includeOwnFragment: true })
-          : mem.taskActivation(run, { reason: 'dispatch' });
-      }
-    } catch {
-      activationBlock = '';
-    }
-    run.execPrompt =
-      txt +
-      (coreSkills ? '\n\n---\n## Skills\n\n' + coreSkills : '') +
-      (activationBlock ? '\n\n---\n' + activationBlock : '') +
-      this.taskProtocol(run);
-    this.runs.set(id, run);
-    this.emitRun(run);
-    this.persist();
-    this.scheduleChecker();
-
-    try {
-      if (directMode) {
-        this.startSubagentDirect(run);
-      } else if (useTool === 'opencode') {
-        await this.dispatchOpenCode(run);
-      } else {
-        await this.dispatchCli(run);
-      }
-    } catch (e) {
-      run.status = 'error';
-      run.error = String(e.message || e);
-      run.endedAt = Date.now();
-      this.onRunFinished(run);
-      throw e;
-    }
-    return this.publicRun(run);
+  // W12-3(M8)：外迁到 ./orchestrator/dispatch.js（同名转发，签名/返回值不变）
+  async dispatch(args = {}) {
+    return dispatchBlock.dispatch.call(this, args);
   }
 
   // ---------- 任务模型直连（与工作同源 llm.streamChat）----------

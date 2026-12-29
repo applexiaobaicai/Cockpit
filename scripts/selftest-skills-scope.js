@@ -85,7 +85,8 @@ ok('非 forSubagent（工作自身 brief）+ 文档 ctx → 仍含 design-patter
 ok('forSubagent 但无 taskContext → 仍含 design-patterns（未改行为）', pNoCtx.includes(DESIGN_HEADING) && hasAll7(pNoCtx));
 
 // orchestrator 接线检查（源码级，避免启动 Electron）
-const orchSrc = fs.readFileSync(path.join(ROOT, 'electron/lib/orchestrator.js'), 'utf8');
+// W12 收尾（决策 1 = A）：dispatch 已外迁到 electron/lib/orchestrator/dispatch.js —— 源码断言改扫该文件（正则不变）
+const orchSrc = fs.readFileSync(path.join(ROOT, 'electron/lib/orchestrator/dispatch.js'), 'utf8');
 ok('orchestrator 下级任务注入处传 taskContext', /forSubagent:\s*true,[\s\S]{0,200}taskContext:\s*\{\s*title:\s*run\.title,\s*prompt:\s*run\.prompt,\s*project:\s*run\.project/.test(orchSrc));
 
 // ---------- 3. parseSkill / serializeSkill / save / toggle 往返保留 appliesTo ----------
