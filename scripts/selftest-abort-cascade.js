@@ -399,10 +399,10 @@ function safeParse(s) {
     ok('进行报告含「进展（已完成部分）」+ 实际进展内容', /进展（已完成部分/.test(nt) && /已完成：改动 electron\/lib\/llm.js 并跑了自测/.test(nt));
     ok('进行报告含「遗留未做部分」', /遗留未做部分/.test(nt));
     ok('进行报告含「产物与改动摘要」（取自日志关键行）', /产物与改动摘要（日志关键行）/.test(nt) && /写入文件 electron\/lib\/llm\.js/.test(nt));
-    // 持久化：主会话历史文件（重启后 loadConductorHistory 读回）
-    const histFile = path.join(condRoot, CID, 'messages.json');
+    // 持久化：主会话历史文件（重启后 loadConductorHistory 读回）；W7-5 起落盘格式为 messages.jsonl（每条消息一行 JSON）
+    const histFile = path.join(condRoot, CID, 'messages.jsonl');
     const histRaw = fs.existsSync(histFile) ? fs.readFileSync(histFile, 'utf8') : '';
-    ok('报备已落盘到主会话历史 messages.json', histRaw.includes('【任务已结束（已中止）】') && histRaw.includes('run=run_S1'), histFile);
+    ok('报备已落盘到主会话历史 messages.jsonl', histRaw.includes('【任务已结束（已中止）】') && histRaw.includes('run=run_S1'), histFile);
     const noticeLog = path.join(logsTmp, 'abort-notices.log');
     ok('报备同时落盘 logs/abort-notices.log', fs.existsSync(noticeLog) && fs.readFileSync(noticeLog, 'utf8').includes('run=run_S1'), noticeLog);
     condAbort.messages = [];

@@ -4,8 +4,8 @@
 // 覆盖 7 条：① 30×600KB 当前轮 + 3 碎片饱和激活块的非 system 段 ≤48000 字符；
 //   ② 同场景 system 段 ≤16000 字符；③ 折叠 61 条进长期记忆后请求体比未折叠小；
 //   ④ 激活块长度与工具结果长度解耦（1KB→600KB 不变）；⑤ 视图缓存命中返回同一 message 引用且期间 0 次 JSON.stringify；
-//   ⑥ saveConductorHistory 前后 messages.json 字节完全相同且条目数 = 输入非 system 消息数；
-//   ⑦ 长期记忆写盘后 memory/ 增长、messages.json 字节与 mtime 不变。
+//   ⑥ saveConductorHistory 前后 messages.jsonl 字节完全相同且条目数 = 输入非 system 消息数；
+//   ⑦ 长期记忆写盘后 memory/ 增长、messages.jsonl 字节与 mtime 不变。
 // 阈值来源：RECENT_CONTEXT_CHARS 32000 + ACTIVATION_BUDGET_CHARS 6000 + JSON 开销（①）；
 //   skills.js MAX_PROMPT_CHARS 16000 + conductorBrief 固定串（②）；orchestrator.js:1144-1149（⑥）。
 // 用法：node scripts/selftest-memory-m5d.js
@@ -180,7 +180,7 @@ function mkConductor(id, messages) {
     `toolIdx=${toolIdx} sameRef=${!!b5[toolIdx] && a5[toolIdx] === b5[toolIdx]} stringifyCalls=${stringifyCalls} toolViewLen=${(a5[toolIdx] || {}).content ? a5[toolIdx].content.length : 0}`,
   );
 
-  // ================= ⑥ saveConductorHistory 前后 messages.json 字节完全相同 =================
+  // ================= ⑥ saveConductorHistory 前后 messages.jsonl 字节完全相同 =================
   // 注意：orchestrator.js:1148 会过滤 role==='system'，构造用例只放非 system 消息
   const c6 = mkConductor(`${CID}_hist`, [
     { role: 'user', content: '历史保全 检查单模板 改造' },
@@ -190,23 +190,27 @@ function mkConductor(id, messages) {
   ]);
   orch.conductors.set(c6.id, c6);
   orch.saveConductorHistory(c6);
-  const histFile = orch.conductorHistoryFile(c6.id);
+  const histFile = orch.conductorHistoryFile(c6.id) + 'l'; // W7-5：历史落盘改为追加写 messages.jsonl
   const histBefore = fs.readFileSync(histFile);
   const act6 = integ.turnActivation(c6, CUE);
   orch.buildModelContext(c6, act6); // 触发折叠/记忆写盘/memory.json 写入
   orch.saveConductorHistory(c6);
   const histAfter = fs.readFileSync(histFile);
-  const parsedHist = JSON.parse(histAfter.toString('utf8'));
+  const parsedHist = histAfter
+    .toString('utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l));
   const sameContent =
     parsedHist.length === c6.messages.length &&
     parsedHist.every((m, i) => m.role === c6.messages[i].role && m.content === c6.messages[i].content);
   ok(
-    'saveConductorHistory 前后 messages.json 字节完全相同（Buffer.compare === 0）且条目数 = 输入非 system 消息数',
+    'saveConductorHistory 前后 messages.jsonl 字节完全相同（Buffer.compare === 0）且条目数 = 输入非 system 消息数',
     Buffer.compare(histBefore, histAfter) === 0 && sameContent,
     `bytes ${histBefore.length}→${histAfter.length} cmp=${Buffer.compare(histBefore, histAfter)} entries=${parsedHist.length}`,
   );
 
-  // ================= ⑦ 长期记忆写盘后 memory/ 增长，但 messages.json 字节与 mtime 不变 =================
+  // ================= ⑦ 长期记忆写盘后 memory/ 增长，但 messages.jsonl 字节与 mtime 不变 =================
   const memDir = path.join(condDir, 'memory');
   const mem0 = dirBytes(memDir);
   const stat0 = fs.statSync(histFile);
@@ -229,9 +233,9 @@ function mkConductor(id, messages) {
   const stat1 = fs.statSync(histFile);
   const bytes1 = fs.readFileSync(histFile);
   ok(
-    '长期记忆写盘后 memory/ 目录增长，但 messages.json 字节与 mtime 不变',
+    '长期记忆写盘后 memory/ 目录增长，但 messages.jsonl 字节与 mtime 不变',
     mem1 > mem0 && Buffer.compare(bytes0, bytes1) === 0 && stat1.mtimeMs === stat0.mtimeMs,
-    `memory/ ${mem0}→${mem1} messages.json ${bytes0.length}→${bytes1.length} mtime ${stat0.mtimeMs}→${stat1.mtimeMs}`,
+    `memory/ ${mem0}→${mem1} messages.jsonl ${bytes0.length}→${bytes1.length} mtime ${stat0.mtimeMs}→${stat1.mtimeMs}`,
   );
 
   console.log('\nM6-a 自测结果：');

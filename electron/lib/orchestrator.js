@@ -4,6 +4,7 @@ const net = require('net');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 const { EventEmitter } = require('events');
 const { execFile, spawn } = require('child_process');
 const store = require('./store');
@@ -881,13 +882,16 @@ class Orchestrator extends EventEmitter {
         this.conductorMetaFile(c.id),
         JSON.stringify(
           {
-            schema: 2,
+            // W7-5：历史改惰性加载后，条数随 meta 落盘（historyCount=已写盘消息条数，messageCount=user/assistant 条数）
+            schema: 3,
             id: c.id,
             name: c.name,
             createdAt: c.createdAt,
             updatedAt: c.updatedAt,
             order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
             archivedAt: c.archivedAt || null,
+            historyCount: Number.isFinite(Number(c._historyWritten)) ? Number(c._historyWritten) : 0,
+            messageCount: this.conductorMessageCount(c),
           },
           null,
           2,
@@ -896,6 +900,15 @@ class Orchestrator extends EventEmitter {
     } catch {
       /* ignore */
     }
+  }
+
+  // W7-5：会话条数（user/assistant）。历史已载入时按 messages 现算并记入缓存；未载入（惰性）时用 meta 回填的缓存值
+  conductorMessageCount(c) {
+    if (!c) return 0;
+    if (c._historyLoaded === true) {
+      c._messageCount = (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length;
+    }
+    return Number.isFinite(Number(c._messageCount)) ? Number(c._messageCount) : 0;
   }
 
   readConductorMeta(dir) {
@@ -978,9 +991,14 @@ class Orchestrator extends EventEmitter {
     this.conductors = new Map();
     for (const meta of ordered) {
       const c = this.makeConductor(meta.id, meta.name || meta.id, meta.createdAt, meta.updatedAt, meta.order);
+      // W7-5：会话历史改为惰性加载（启动阶段不再同步读 conductors/<id>/messages.json）；
+      // 已写盘条数与 UI 条数先从 meta.json 回填，首次真正需要历史时再由 loadConductorHistory 读入
+      c._historyLoaded = false;
+      c._historyWritten = Number(meta.historyCount) > 0 ? Number(meta.historyCount) : 0;
+      c._messageCount = Number(meta.messageCount) > 0 ? Number(meta.messageCount) : 0;
       c.questions = this.readConductorQuestions(c.id);
       this.migrateLegacyConductor(meta.id, meta);
-      this.loadConductorHistory(c);
+      this.loadConductorMemory(c);
       this.writeConductorMeta(c);
       this.conductors.set(c.id, c);
     }
@@ -994,6 +1012,7 @@ class Orchestrator extends EventEmitter {
       } catch {
         c.messages = [];
       }
+      c._historyLoaded = true; // 上面已把 messages 全量装入内存，无需再读历史文件
       this.conductors.set(c.id, c);
       this.saveConductorHistory(c);
     }
@@ -1002,16 +1021,94 @@ class Orchestrator extends EventEmitter {
     this.saveConductorIndex();
   }
 
+  // W7-5：会话历史改为「追加写 + 惰性加载 + 分片解析」。
+  // - 新格式 conductors/<id>/messages.jsonl（每条消息一行 JSON）优先；
+  // - 无 .jsonl 时回退旧 messages.json 并一次性迁移写出 .jsonl（旧 messages.json 保留不删，供回滚/双写期）；
+  // - 本方法保持「调用即从盘上载入」的原语义；惰性（只载一次）由 ensureConductorHistory 控制。
   loadConductorHistory(c) {
     if (!c) return;
+    const appendFile = this.conductorHistoryFile(c.id) + 'l';
+    let hasAppend = false;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.conductorHistoryFile(c.id), 'utf8'));
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
-      c.messages = sanitizeConductorMessages(list);
+      hasAppend = fs.statSync(appendFile).isFile();
     } catch {
-      c.messages = [];
+      hasAppend = false;
     }
-    this.loadConductorMemory(c);
+    let list = hasAppend ? this.readHistoryJsonl(appendFile) : null;
+    if (list === null) {
+      // 旧格式回退：整份读 messages.json，并一次性迁移成 messages.jsonl
+      let legacy = [];
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.conductorHistoryFile(c.id), 'utf8'));
+        legacy = Array.isArray(raw) ? raw : Array.isArray(raw && raw.messages) ? raw.messages : [];
+      } catch {
+        legacy = [];
+      }
+      list = sanitizeConductorMessages(legacy);
+      if (!hasAppend && list.length) {
+        try {
+          fs.appendFileSync(appendFile, list.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+        } catch {
+          /* ignore：迁移写失败时旧 messages.json 仍完整，下次载入再迁移 */
+        }
+      }
+    }
+    c.messages = sanitizeConductorMessages(list);
+    c._historyLoaded = true;
+    c._historyWritten = c.messages.filter((m) => m && m.role !== 'system').length;
+    c._messageCount = c.messages.filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length;
+  }
+
+  // W7-5：惰性历史的按需载入入口（只对启动时登记过、_historyLoaded === false 的工作读盘；
+  // 无该标记的临时对象/单测替身不读盘，行为与改造前一致）
+  ensureConductorHistory(c) {
+    if (c && c._historyLoaded === false) this.loadConductorHistory(c);
+    return c;
+  }
+
+  // W7-5：分片流式解析 messages.jsonl（1MB 块读 + 按行切分 + 逐行 JSON.parse），避免整份字符串与整份 parse
+  // 返回 null 表示文件打不开/读失败；损坏行跳过不抛（不因单行脏数据丢掉整份历史）
+  readHistoryJsonl(file, chunkSize = 1 << 20) {
+    const out = [];
+    let fd = null;
+    try {
+      fd = fs.openSync(file, 'r');
+      const size = fs.fstatSync(fd).size;
+      if (size <= 0) return [];
+      const buf = Buffer.allocUnsafe(Math.min(chunkSize, size));
+      const dec = new StringDecoder('utf8');
+      let rest = '';
+      let pos = 0;
+      const take = (line) => {
+        const s = line.trim();
+        if (!s) return;
+        try {
+          out.push(JSON.parse(s));
+        } catch {
+          /* 跳过损坏行 */
+        }
+      };
+      while (pos < size) {
+        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+        if (read <= 0) break;
+        pos += read;
+        const lines = (rest + dec.write(buf.subarray(0, read))).split('\n');
+        rest = lines.pop();
+        for (const line of lines) take(line);
+      }
+      take(rest + dec.end());
+      return out;
+    } catch {
+      return null;
+    } finally {
+      if (fd != null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   loadConductorMemory(c) {
@@ -1149,8 +1246,17 @@ class Orchestrator extends EventEmitter {
     if (!c) return;
     try {
       // 会话历史不设范围限制：完整保留（不再按条数/字节数裁剪）
+      // W7-5：改为追加写 messages.jsonl —— 只追加 _historyWritten 之后的新消息，不再整份 JSON.stringify 重写
       const msgs = (c.messages || []).filter((m) => m && m.role !== 'system');
-      this.writeAtomic(this.conductorHistoryFile(c.id), JSON.stringify(msgs));
+      const written = Number.isFinite(Number(c._historyWritten)) ? Number(c._historyWritten) : 0;
+      const fresh = msgs.slice(written);
+      if (fresh.length) {
+        const appendFile = this.conductorHistoryFile(c.id) + 'l';
+        fs.mkdirSync(path.dirname(appendFile), { recursive: true });
+        fs.appendFileSync(appendFile, fresh.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+        c._historyWritten = msgs.length;
+        c._messageCount = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').length;
+      }
       c.updatedAt = Date.now();
       this.writeConductorMeta(c);
       this.saveConductorIndex();
@@ -1240,6 +1346,8 @@ class Orchestrator extends EventEmitter {
   // - 原始会话 / 工具结果完整保留，不截断、不删改
   // - 发给模型前做“舍远取近”压缩：旧回合折叠进长期记忆；当前回合里超大工具结果/回复做视图级压缩
   buildModelContext(c, activationBlock = '') {
+    // W7-5：记忆折叠需要完整历史，惰性加载在此处补齐（读全量但分片解析，语义不变）
+    this.ensureConductorHistory(c);
     const raw = Array.isArray(c && c.messages) ? c.messages : [];
     const full = raw.filter((m) => m && m.role !== 'system');
     if (!c.memory) c.memory = emptyConductorMemory();
@@ -1369,7 +1477,7 @@ class Orchestrator extends EventEmitter {
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
       order: Number.isFinite(Number(c.order)) ? Number(c.order) : 0,
-      messageCount: (c.messages || []).filter((m) => m && (m.role === 'user' || m.role === 'assistant')).length,
+      messageCount: this.conductorMessageCount(c),
     };
   }
 
@@ -1548,6 +1656,7 @@ class Orchestrator extends EventEmitter {
     );
     const c = this.makeConductor(aid, rec.name || aid, rec.createdAt, rec.updatedAt, maxOrder + 1);
     this.loadConductorHistory(c);
+    this.loadConductorMemory(c); // W7-5：loadConductorHistory 不再顺带载入长期记忆，恢复归档时单独载入
     this.conductors.set(aid, c);
     this.conductorId = aid;
     this.saveConductorHistory(c);
@@ -2026,6 +2135,8 @@ class Orchestrator extends EventEmitter {
       emit({ kind: "done", code: 0 });
     };
     // 原始会话只保留真实消息；system（含长期记忆压缩）在发给模型时动态构造，不占用/覆盖历史
+    // W7-5：历史惰性加载 —— 必须在本回合新消息入 history 之前载入，否则 loadConductorHistory 会覆盖掉新消息
+    this.ensureConductorHistory(conductor);
     const history = conductor.messages || (conductor.messages = []);
     for (let i = history.length - 1; i >= 0; i--) {
       if (history[i] && history[i].role === "system") history.splice(i, 1);
@@ -2694,6 +2805,8 @@ class Orchestrator extends EventEmitter {
     const wanted = typeof conductorId === 'string' ? conductorId.trim() : '';
     if (wanted && !this.conductors.has(wanted)) return [];
     const conductor = this.conductors.get(this.resolveConductorId(wanted));
+    // W7-5：历史惰性加载 —— 真正要看历史时再读（返回尾部由 out.slice 处理，语义不变）
+    this.ensureConductorHistory(conductor);
     const out = [];
     const src = ((conductor && conductor.messages) || []).filter((m) => m && (m.role === "user" || m.role === "assistant"));
     for (let i = 0; i < src.length; i++) {
@@ -3627,6 +3740,8 @@ class Orchestrator extends EventEmitter {
         conductor._pendingAbortNotices = [...(conductor._pendingAbortNotices || []), msg].slice(-20);
         queued = true;
       } else {
+        // W7-5：历史惰性加载 —— 追加前先载入完整历史，避免中止报备被历史文件覆盖丢消息
+        this.ensureConductorHistory(conductor);
         conductor.messages = conductor.messages || [];
         conductor.messages.push(msg);
         this.saveConductorHistory(conductor);
