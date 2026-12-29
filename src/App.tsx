@@ -17,6 +17,13 @@ const api = () => window.devdeck;
 
 interface Toast { id: number; msg: string; err?: boolean; }
 
+type TabId = 'overview' | 'scripts' | 'frontend' | 'backend' | 'logs' | 'tools' | 'tunnels' | 'system';
+const PROJECT_TABS: { id: TabId; label: string }[] = [
+  { id: 'overview', label: '服务' }, { id: 'scripts', label: '脚本' }, { id: 'frontend', label: '前端配置' },
+  { id: 'backend', label: '后端配置' }, { id: 'logs', label: '日志' }, { id: 'tools', label: '工具' },
+  { id: 'tunnels', label: '隧道' }, { id: 'system', label: '系统自检' },
+];
+
 export default function App() {
   const [roots, setRoots] = useState<string[]>([]);
   const [scan, setScan] = useState<any[]>([]);
@@ -499,6 +506,54 @@ export default function App() {
     toast('已请求停止全部服务');
   };
 
+  const tabRefreshers: Record<TabId, () => Promise<void>> = {
+    overview: async () => {
+      await refreshProcs();
+      if (selected) {
+        const d = await api().project.detail(selected);
+        setDetail(d);
+        const st = await api().store.get();
+        setPorts((st.ports && st.ports[selected]) || {});
+      }
+      setPortTick((n) => n + 1);
+    },
+    frontend: async () => {
+      if (detail?.frontendDir) {
+        const c = await api().fe.getConfig(detail.frontendDir);
+        setFeConfig(c);
+        setFeServerEnv(c?.serverEnv || '');
+      }
+    },
+    backend: async () => {
+      if (detail?.backendDir) {
+        const ps = await api().be.profiles(detail.backendDir);
+        setBeProfiles(ps.profiles || []);
+        if (beFile) await loadBeProfile(detail.backendDir, beFile);
+        else if (ps.profiles?.[0]) await loadBeProfile(detail.backendDir, ps.profiles[0].file);
+      }
+    },
+    logs: async () => {
+      await refreshProcs();
+      if (logTarget) {
+        const lines = await api().proc.logs(logTarget);
+        setLogs((prev) => ({ ...prev, [logTarget]: Array.isArray(lines) ? lines : [] }));
+      }
+    },
+    tools: async () => {
+      setLanIPs(await api().tools.lanIPs());
+      setAuthHas(await api().auth.has());
+    },
+    scripts: async () => {
+      setReloadToken((n) => n + 1);
+    },
+    tunnels: async () => {
+      setTunnels(await api().tunnel.list());
+    },
+    system: async () => {
+      await doSystemCheck();
+    },
+  };
+
   const refreshCurrentTab = async () => {
     setTabRefreshing(true);
     try {
@@ -507,44 +562,8 @@ export default function App() {
         toast('已刷新文件');
         return;
       }
-      if (tab === 'overview') {
-        await refreshProcs();
-        if (selected) {
-          const d = await api().project.detail(selected);
-          setDetail(d);
-          const st = await api().store.get();
-          setPorts((st.ports && st.ports[selected]) || {});
-        }
-        setPortTick((n) => n + 1);
-      } else if (tab === 'frontend') {
-        if (detail?.frontendDir) {
-          const c = await api().fe.getConfig(detail.frontendDir);
-          setFeConfig(c);
-          setFeServerEnv(c?.serverEnv || '');
-        }
-      } else if (tab === 'backend') {
-        if (detail?.backendDir) {
-          const ps = await api().be.profiles(detail.backendDir);
-          setBeProfiles(ps.profiles || []);
-          if (beFile) await loadBeProfile(detail.backendDir, beFile);
-          else if (ps.profiles?.[0]) await loadBeProfile(detail.backendDir, ps.profiles[0].file);
-        }
-      } else if (tab === 'logs') {
-        await refreshProcs();
-        if (logTarget) {
-          const lines = await api().proc.logs(logTarget);
-          setLogs((prev) => ({ ...prev, [logTarget]: Array.isArray(lines) ? lines : [] }));
-        }
-      } else if (tab === 'tools') {
-        setLanIPs(await api().tools.lanIPs());
-        setAuthHas(await api().auth.has());
-      } else if (tab === 'scripts') {
-        setReloadToken((n) => n + 1);
-      } else if (tab === 'tunnels') {
-        setTunnels(await api().tunnel.list());
-      } else if (tab === 'system') {
-        await doSystemCheck();
-      }
+      const fn = tabRefreshers[tab as TabId];
+      if (fn) await fn();
       toast('已刷新');
     } catch (e: any) {
       toast('刷新失败：' + (e?.message || e), true);
@@ -886,8 +905,8 @@ export default function App() {
 
         {mainView === 'project' && (detail || fileTabs.length > 0) && (
           <div className="tabs">
-            {detail && [['overview', '服务'], ['scripts', '脚本'], ['frontend', '前端配置'], ['backend', '后端配置'], ['logs', '日志'], ['tools', '工具'], ['tunnels', '隧道'], ['system', '系统自检']].map(([k, label]) => (
-              <div key={k} className={'tab' + (tab === k ? ' active' : '')} onClick={() => setTab(k)}>{label}</div>
+            {detail && PROJECT_TABS.map(({ id, label }) => (
+              <div key={id} className={'tab' + (tab === id ? ' active' : '')} onClick={() => setTab(id)}>{label}</div>
             ))}
             {fileTabs.map((f) => (
               <div
