@@ -66,10 +66,6 @@ const ASSISTANT_VIEW_CHARS = 9000; // 超长助手回复的模型视图上限
 const USER_VIEW_CHARS = 24000;     // 超长用户消息的模型视图上限
 // run 输出精简 + 结果落盘：默认只回传尾部预览，全量写入 logs/<runId>.result.txt（?full=1 或 ?full=true 时读回）
 const RESULT_PREVIEW_CHARS = 2000; // 精简 run 的 result / resultPreview / logTail 保留的尾部长度
-// 布尔型查询参数解析（如 ?full=1 / ?full=true）：大小写不敏感接受 1 / true；缺省、空、0、false 等一律 false
-function isTruthyQuery(v) {
-  return /^(1|true)$/i.test(String(v == null ? '' : v).trim());
-}
 // 空 result 落盘占位前缀：已结束但 result 为空的 run 也落盘一行占位说明（内容契约见 saveRunResultFile）
 const RESULT_PLACEHOLDER_PREFIX = '【空结果占位】';
 // 工具结果入 history 前的截断阈值：超过则保留头 1000 + 尾 800，全文写 logs/tool-<runId>-<序号>.log
@@ -3810,23 +3806,10 @@ class Orchestrator extends EventEmitter {
     return busBlock.readBody.call(this, req);
   }
 
-  // W12-1（M9 / 决策 1 = B）：总线路由表与统一鉴权中间件外迁到 ./bus-routes.js。
-  // 下面三个方法是路由表用到的薄端口：ownsRun 的归属判断语义、两处 full 参数解析点留在本文件（逐行等价搬出分支体）。
+  // W12-1（M9 / 决策 1 = B）：总线路由表与统一鉴权中间件外迁到 ./bus-routes.js；两处 full 解析点也随路由表搬入该文件。
+  // 这里只留路由表用到的归属判断薄端口。
   ownsRun(run, c) {
     return !!run && String(run.conductorId || 'conductor') === c;
-  }
-
-  busListRuns(cid, url) {
-    // 默认精简版（result 为尾部预览）；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量
-    const full = isTruthyQuery(url.searchParams.get('full'));
-    return this.listRuns(cid, { full });
-  }
-
-  busRunResult(id, run, url) {
-    // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
-    const full = isTruthyQuery(url.searchParams.get('full'));
-    const publicRun = this.publicRun(run, { full });
-    return { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun };
   }
 
   // W12-3(M8)：总线伺服外迁到 ./orchestrator/bus.js（同名转发，签名/返回值不变）

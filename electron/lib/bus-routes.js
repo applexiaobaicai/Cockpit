@@ -1,20 +1,30 @@
 // 总线路由表（用户决策 1 = B：路由表 + 统一鉴权中间件）。
 // 关键约束：401/403 的文案与**判定顺序**必须与改造前逐条一致 —— 见施工单 W12-1 的 9 处回归清单。
-// 说明：/cockpit/runs 与 /cockpit/run 的 full 查询参数解析留在 orchestrator.js 的
-// busListRuns / busRunResult（scripts/selftest-full-and-result-placeholder.js 断言
-// orchestrator.js 源码内 `searchParams.get('full')` 恰 2 处，且都用 isTruthyQuery 解析）。
 
+// ?full=1 / ?full=true 的解析函数与两个解析点（/cockpit/runs、/cockpit/run）都在本文件；
+// scripts/selftest-full-and-result-placeholder.js 从本文件抽 isTruthyQuery 并统计解析点数。
+// 布尔型查询参数解析（如 ?full=1 / ?full=true）：大小写不敏感接受 1 / true；缺省、空、0、false 等一律 false
+function isTruthyQuery(v) {
+  return /^(1|true)$/i.test(String(v == null ? '' : v).trim());
+}
 function buildBusRoutes(o) {   // o = orchestrator 实例（提供 resolveBusToken/conductors/runs/ownsRun 等）
   return [
     { method: 'GET',  path: '/cockpit/status',  run: async ({ cid }) => [200, { ok: true, tools: await o.detectTools(), targets: o.targets(), conductorId: cid, runs: o.listRuns(cid) }] },
     { method: 'GET',  path: '/cockpit/targets', run: async () => [200, { ok: true, targets: o.targets() }] },
-    { method: 'GET',  path: '/cockpit/runs',    run: async ({ cid, url }) => [200, { ok: true, runs: o.busListRuns(cid, url), conductorId: cid }] },
+    { method: 'GET',  path: '/cockpit/runs',    run: async ({ cid, url }) => {
+        // 默认精简版（result 为尾部预览）；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量
+        const full = isTruthyQuery(url.searchParams.get('full'));
+        return [200, { ok: true, runs: o.listRuns(cid, { full }), conductorId: cid }];
+      } },
     { method: 'GET',  path: '/cockpit/run',     run: async ({ cid, url }) => {
         const id = url.searchParams.get('id') || '';
         const run = o.runs.get(id);
         if (!run) return [404, { ok: false, error: '运行不存在：' + id }];
         if (!o.ownsRun(run, cid)) return [403, { ok: false, error: '该运行属于其他工作，已隔离' }];
-        return [200, o.busRunResult(id, run, url)];
+        // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
+        const full = isTruthyQuery(url.searchParams.get('full'));
+        const publicRun = o.publicRun(run, { full });
+        return [200, { ok: true, id, log: o.runLog(id), usage: publicRun.usage, run: publicRun }];
       } },
     // POST /cockpit/abort：默认级联整棵子树（仅当显式传 {"cascade": false} 才只中止该单个 run）；
     // 注意与工作工具 abort_run 的默认相反（abort_run 默认单 run，需 cascade:true 才级联）。
@@ -81,4 +91,4 @@ async function handleBusRequest(o, req, res, { readBody }) {
   }
 }
 
-module.exports = { buildBusRoutes, handleBusRequest };
+module.exports = { buildBusRoutes, handleBusRequest, isTruthyQuery };

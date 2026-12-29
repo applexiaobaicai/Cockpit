@@ -10,6 +10,10 @@ const assert = require('assert');
 
 const ROOT = path.join(__dirname, '..');
 const src = fs.readFileSync(path.join(ROOT, 'electron/lib/orchestrator.js'), 'utf8');
+// W12 收尾（决策 1 = A）：W12-1 的两处 full 解析点与 isTruthyQuery 已随总线路由表搬入 bus-routes.js，
+// 源码断言改为同时扫描该文件（断言条数与判定口径不变）。
+const busSrc = fs.readFileSync(path.join(ROOT, 'electron/lib/bus-routes.js'), 'utf8');
+const srcAll = [busSrc, src].join('\n');
 
 // 断言统一走 scripts/_harness.js（PASS/FAIL 计数 + 收尾 summary）；仍保留 assert 的 fail-fast 语义
 const { ok: harnessOk, summary } = require('./_harness');
@@ -19,7 +23,7 @@ function ok(name, cond) {
 }
 
 // ---------- 修复1：从真实源码文本抽出 isTruthyQuery 后求值，验证参数矩阵 ----------
-const fnMatch = src.match(/function isTruthyQuery\(v\) \{[\s\S]*?\n\}/);
+const fnMatch = srcAll.match(/function isTruthyQuery\(v\) \{[\s\S]*?\n\}/);
 ok('源码中存在 isTruthyQuery 函数', fnMatch);
 eval(fnMatch[0]);
 const matrix = [
@@ -33,12 +37,14 @@ for (const [v, exp] of matrix) {
   console.log(`isTruthyQuery(${JSON.stringify(v)}) = ${got}  expect=${exp}  ${got === exp ? 'OK' : 'FAIL'}`);
   ok(`isTruthyQuery(${JSON.stringify(v)}) === ${exp}`, got === exp);
 }
-const fullSites = src.split('\n').map((l, i) => `${i + 1}: ${l}`).filter((l) => /searchParams\.get\('full'\)/.test(l));
+const fullSites = [['bus-routes.js', busSrc], ['orchestrator.js', src]]
+  .flatMap(([file, text]) => text.split('\n').map((l, i) => `${file}:${i + 1}: ${l}`))
+  .filter((l) => /searchParams\.get\('full'\)/.test(l));
 console.log('--- 源码中 full 查询参数解析点 ---');
 console.log(fullSites.join('\n'));
 ok('源码中 full 查询参数解析点恰 2 处', fullSites.length === 2);
 ok('两处 full 解析点都用 isTruthyQuery(...)', fullSites.every((l) => /isTruthyQuery\(url\.searchParams\.get\('full'\)\)/.test(l)));
-ok('旧的 === \'1\' 比较已移除', !src.includes("searchParams.get('full') === '1'"));
+ok('旧的 === \'1\' 比较已移除', !srcAll.includes("searchParams.get('full') === '1'"));
 ok('get_run_log full 路径标记 resultIsPlaceholder', /out\.resultIsPlaceholder = this\.isResultPlaceholder\(fileText\)/.test(src));
 console.log('修复1 断言全部通过\n');
 
