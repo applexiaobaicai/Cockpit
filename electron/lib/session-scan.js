@@ -85,11 +85,12 @@ async function listOpenCodeSessions(projectDir) {
 async function listAllSessions(roots, search) {
   const sql = `
     SELECT s.id, s.title, s.directory, s.time_created, s.time_updated, s.parent_id, s.agent,
-      (SELECT COUNT(*) FROM todo t WHERE t.session_id = s.id) AS todoCount,
-      (SELECT COUNT(*) FROM todo t WHERE t.session_id = s.id AND t.status IN ('pending','in_progress')) AS pendingCount
-    FROM session s
+      COUNT(t.session_id) AS todoCount,
+      SUM(CASE WHEN t.status IN ('pending','in_progress') THEN 1 ELSE 0 END) AS pendingCount
+    FROM (SELECT * FROM session ORDER BY time_updated DESC LIMIT 600) s
+    LEFT JOIN todo t ON t.session_id = s.id
+    GROUP BY s.id
     ORDER BY s.time_updated DESC
-    LIMIT 600
   `.replace(/\s+/g, ' ').trim();
   const q = await opencodeDb.runSql(sql);
   if (!q.ok) return { sessions: [], error: q.error || '会话扫描失败' };

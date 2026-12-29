@@ -767,12 +767,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
     const t = setTimeout(() => loadSessions(), 250);
     return () => clearTimeout(t);
   }, [sessSearch, loadSessions]);
-  useEffect(() => {
-    const t = setInterval(() => {
-      loadSessions();
-    }, 6000);
-    return () => clearInterval(t);
-  }, [loadSessions]);
+  // 会话库改为按需刷新：进入控制台时拉一次（上面的搜索防抖）+ 卡片上的「刷新」按钮，不再每 6s 全量读
 
   // 模型设置
   const [llmOpen, setLlmOpen] = useState(false);
@@ -2505,9 +2500,14 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
         </div>
 
         <div className="card">
-          <h3>
-            会话库 <span className="muted">（汇总所有项目 · {sessList.length}）</span>
-          </h3>
+          <div className="orch-conductors-head">
+            <h3>
+              会话库 <span className="muted">（汇总所有项目 · {sessList.length}）</span>
+            </h3>
+            <button className="btn small" title="重新读取会话列表" onClick={() => loadSessions()}>
+              刷新
+            </button>
+          </div>
           <div className="grid2">
             <label className="field">
               <span>分类 / 项目</span>
