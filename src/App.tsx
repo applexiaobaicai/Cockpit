@@ -130,8 +130,14 @@ export default function App() {
   }, [projectDirs]);
   useEffect(() => {
     refreshBranches();
-    const t = setInterval(refreshBranches, 5000);
+    const t = setInterval(refreshBranches, 30000);
     return () => clearInterval(t);
+  }, [refreshBranches]);
+  // 分支状态最长滞后 30s，窗口重新聚焦时补刷一次（与下面文件目录的聚焦刷新同理）
+  useEffect(() => {
+    const onFocus = () => refreshBranches();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [refreshBranches]);
 
   // 外部（Finder / 终端 / git）改动后，窗口重新聚焦时自动刷新文件目录
@@ -1433,8 +1439,9 @@ function PortBadge({
       if (alive) setState(r);
     };
     check();
-    const t = setInterval(check, 5000);
-    return () => { alive = false; clearInterval(t); };
+    const t = setInterval(check, 15000);
+    window.addEventListener('focus', check);
+    return () => { alive = false; clearInterval(t); window.removeEventListener('focus', check); };
   }, [port, tick]);
   const free = async () => {
     if (!state?.inUse || busy) return;

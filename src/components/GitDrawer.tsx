@@ -128,7 +128,8 @@ export default function GitDrawer({ dir, toast, onClose, onBranchChange, width }
         busy = false;
       }
     };
-    const t = setInterval(tick, 3000);
+    tick();
+    const t = setInterval(tick, 10000);
     return () => {
       alive = false;
       clearInterval(t);
