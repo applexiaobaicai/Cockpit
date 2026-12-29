@@ -2139,8 +2139,22 @@ class Orchestrator extends EventEmitter {
     // 已流出的半截文本（中止时作为「界面记录」落库，标 interrupted，不进入模型上下文）
     let abortedPartial = "";
     let abortedRecorded = false;
+    // W9-3(M7-a)：流式 delta 合批 —— 40ms 至多 emit 一次 delta，其余路径先 flush 再 emit done/error，保证文本不丢字
+    let pendingDelta = "";
+    let deltaTimer = null;
+    const flushDelta = () => {
+      if (deltaTimer) {
+        clearTimeout(deltaTimer);
+        deltaTimer = null;
+      }
+      if (!pendingDelta) return;
+      const t = pendingDelta;
+      pendingDelta = "";
+      emit({ kind: "delta", text: t });
+    };
     // 中止收尾：不当作失败（不发 error 事件），由 aborted + done 让前端把流落成非 active
     const finishAborted = () => {
+      flushDelta();
       const partial = String(abortedPartial || "");
       // 半截文本非空才落库（一条 assistant，interrupted:true）；空半截不写空消息，避免噪音
       if (!abortedRecorded && partial.trim()) {
@@ -2232,7 +2246,13 @@ class Orchestrator extends EventEmitter {
             onDelta: (d) => {
               gotProgress = true;
               abortedPartial += d;
-              emit({ kind: "delta", text: d });
+              pendingDelta += d;
+              if (!deltaTimer) {
+                deltaTimer = setTimeout(() => {
+                  deltaTimer = null;
+                  flushDelta();
+                }, 40);
+              }
             },
             onReasoning: (d) => {
               gotProgress = true;
@@ -2240,7 +2260,7 @@ class Orchestrator extends EventEmitter {
               emit({ kind: "reasoning", text: d });
             },
             onStatus: (t) => emit({ kind: "status", text: t }),
-          });
+          }).finally(() => flushDelta());
         };
         let resp;
         try {
@@ -2431,6 +2451,7 @@ class Orchestrator extends EventEmitter {
       } catch {
         /* ignore */
       }
+      flushDelta();
       emit({ kind: "error", error: String(e.message || e) });
       emit({ kind: "done", code: 1 });
     } finally {
