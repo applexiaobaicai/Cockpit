@@ -130,6 +130,8 @@ class Orchestrator extends EventEmitter {
     this.conductorsIndexFile = '';
     this.runs = new Map();
     this.usageCache = new Map();
+    // W8-M45：已尝试过用量解析的终态 run（WeakSet，不落盘、不进 runView/persistedRun）
+    this.usageFinal = new WeakSet();
     this.resultFileCache = new Map();
     this.checker = null;
     this.ensuring = null;
@@ -239,9 +241,12 @@ class Orchestrator extends EventEmitter {
   ensureRunUsage(run) {
     if (!run || run.usage) return run ? run.usage || null : null;
     if (run.status === 'running') return null;
+    // W8-M45：终态 run 解析过一次就不再重复（日志里没有用量事件时 usage 恒为 null，否则每次调用都要重跑 statSync）
+    if (this.usageFinal.has(run)) return null;
     const logPath = run.logPath || (this.logsDir ? path.join(this.logsDir, `${run.id}.log`) : '');
     if (!logPath || !fs.existsSync(logPath)) return null;
     const u = this.parseRunLogUsage(logPath);
+    this.usageFinal.add(run);
     if (u) {
       run.usage = u;
       if (!run.logPath) run.logPath = logPath;
