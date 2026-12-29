@@ -108,7 +108,23 @@ class PtyManager extends EventEmitter {
   }
 
   buffer(id) {
-    return this.sessions.get(id)?.buffer || '';
+    const s = this.sessions.get(id);
+    return s ? s.bufferChunks.join('') : '';
+  }
+
+  // W9-5(M16)：输出缓冲改分段累积（超 MAX_BUFFER 按整段 shift()），避免每个 chunk 都整段复制 300KB
+  appendBuffer(s, data) {
+    if (!data) return;
+    s.bufferChunks.push(data);
+    s.bufferLen += data.length;
+    while (s.bufferLen > MAX_BUFFER && s.bufferChunks.length > 1) {
+      s.bufferLen -= s.bufferChunks.shift().length;
+    }
+    if (s.bufferLen > MAX_BUFFER) {
+      const keep = s.bufferChunks[0].slice(-MAX_BUFFER);
+      s.bufferChunks[0] = keep;
+      s.bufferLen = keep.length;
+    }
   }
 
   create(opts = {}) {
@@ -144,7 +160,8 @@ class PtyManager extends EventEmitter {
       pid: proc.pid,
       createdAt: Date.now(),
       exitCode: null,
-      buffer: '',
+      bufferChunks: [],
+      bufferLen: 0,
       proc,
       launch: opts.launch || (agent ? agent.launch : ''),
       agentBin: agent ? agent.bin : '',
@@ -153,16 +170,31 @@ class PtyManager extends EventEmitter {
     };
     this.sessions.set(id, s);
 
+    // W9-5(M16)：PTY 输出 16ms 合批后再 emit（降低 pty:data IPC 频率）；退出/提示前必须先 flush，保证顺序
+    let pending = '';
+    let flushTimer = null;
+    const flushData = () => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!pending) return;
+      const d = pending;
+      pending = '';
+      this.emit('data', { id, data: d });
+    };
+    s.flushData = flushData;
     proc.onData((data) => {
-      s.buffer += data;
-      if (s.buffer.length > MAX_BUFFER) s.buffer = s.buffer.slice(-MAX_BUFFER);
-      this.emit('data', { id, data });
+      this.appendBuffer(s, data);
+      pending += data;
+      if (!flushTimer) flushTimer = setTimeout(flushData, 16);
     });
     proc.onExit(({ exitCode, signal }) => {
       s.status = 'exited';
       s.exitCode = exitCode;
       const tail = `\r\n\x1b[2m[会话结束 code=${exitCode}${signal ? ' signal=' + signal : ''}]\x1b[0m\r\n`;
-      s.buffer += tail;
+      flushData();
+      this.appendBuffer(s, tail);
       this.emit('data', { id, data: tail });
       this.emit('exit', { id, exitCode, signal });
       this.emit('update', this.info(s));
@@ -211,8 +243,8 @@ class PtyManager extends EventEmitter {
           const msg =
             `\r\n\x1b[33m[未找到 ${bin}]\x1b[0m 请先安装 ${s.title} 并确保它在 PATH 中。\r\n` +
             `\x1b[2m安装后确认 \`${bin} --version\` 可用，再点上方「重开」。\x1b[0m\r\n\r\n`;
-          s.buffer += msg;
-          if (s.buffer.length > MAX_BUFFER) s.buffer = s.buffer.slice(-MAX_BUFFER);
+          this.appendBuffer(s, msg);
+          if (s.flushData) s.flushData();
           this.emit('data', { id: s.id, data: msg });
           return;
         }
