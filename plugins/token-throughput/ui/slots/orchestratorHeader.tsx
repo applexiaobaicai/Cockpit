@@ -24,7 +24,11 @@ export default function OrchestratorHeaderThroughput({ conductorId }: { conducto
           conductorId: conductorId || 'conductor',
           window: 15,
         });
-        if (alive) setTps(r && typeof r === 'object' ? r : null);
+        if (alive) {
+          const next = r && typeof r === 'object' ? r : null;
+          // 值未变化就不 setState（避免每 2s 一次无意义重渲染）
+          setTps((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+        }
       } catch {
         // 插件被禁用 / 未加载 / 接口异常：静默降级为 —，不弹 toast、不影响其它渲染
         if (alive) setTps(null);
