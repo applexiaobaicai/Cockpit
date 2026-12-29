@@ -697,8 +697,16 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
         if (alive) setCurrentSid(null);
       }
     };
+    // 已解析出 sid 就不再轮询（不再每 5s 整目录扫 omp 会话）
+    const resolved = () => !!activeOcId || (!!activeId && resolvedRef.current.has(activeId));
     resolve();
-    const timer = setInterval(resolve, 5000);
+    const timer = setInterval(() => {
+      if (resolved()) {
+        clearInterval(timer);
+        return;
+      }
+      resolve();
+    }, 5000);
     return () => {
       alive = false;
       clearInterval(timer);

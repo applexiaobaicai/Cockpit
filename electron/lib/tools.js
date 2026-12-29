@@ -708,13 +708,19 @@ function ompSessionsRoot() {
 
 /** 解析单个 omp 会话 jsonl 的头部，取 session id / cwd / 标题 */
 function parseOmpSessionFile(file) {
-  let buf;
+  let text = '';
   try {
-    buf = fs.readFileSync(file);
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      text = buf.slice(0, n).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return null;
   }
-  const text = buf.slice(0, 64 * 1024).toString('utf8');
   let id = '';
   let cwd = '';
   let title = '';
@@ -763,6 +769,22 @@ function ompCwdMatches(sessionCwd, projectDir) {
   return false;
 }
 
+/** 解析结果按 mtime+size 缓存：文件未变就不重读头部，避免整目录每次都被读一遍 */
+const ompParseCache = new Map();
+function parseOmpSessionFileCached(file) {
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  const hit = ompParseCache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.parsed;
+  const parsed = parseOmpSessionFile(file);
+  ompParseCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, parsed });
+  return parsed;
+}
+
 /**
  * 列出某个工程下的 omp 会话（按修改时间倒序）。
  * omp 会话存于 ~/.omp/agent/sessions/<slug>/<ts>_<uuid>.jsonl，
@@ -791,7 +813,7 @@ async function ompSessions(dir) {
       continue;
     }
     for (const f of files) {
-      const parsed = parseOmpSessionFile(path.join(slugDir, f));
+      const parsed = parseOmpSessionFileCached(path.join(slugDir, f));
       if (!parsed) continue;
       if (ompCwdMatches(parsed.cwd, target)) out.push(parsed);
     }
