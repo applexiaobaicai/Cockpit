@@ -92,8 +92,9 @@ export default function UsageStatsPanel({ toast }: { toast?: (msg: string, err?:
           includeRuns: true,
           limit: 60,
         })) as { summary?: UsageSummary; runs?: UsageRun[] } | null;
-        setSummary(r?.summary || null);
-        setRuns(Array.isArray(r?.runs) ? r.runs : []);
+        // 值未变化就不 setState（避免每 5s 一次无意义重渲染）
+        setSummary((prev) => (JSON.stringify(prev) === JSON.stringify(r?.summary || null) ? prev : (r?.summary || null)));
+        setRuns((prev) => (JSON.stringify(prev) === JSON.stringify(Array.isArray(r?.runs) ? r.runs : []) ? prev : (Array.isArray(r?.runs) ? r.runs : [])));
         setErr('');
       } catch (e: any) {
         const msg = String(e?.message || e);
