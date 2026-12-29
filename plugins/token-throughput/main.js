@@ -359,7 +359,13 @@ module.exports.activate = function activate(ctx) {
 
   const runsOf = (conductorId) => {
     try {
-      const list = ctx && typeof ctx.runs === 'function' ? ctx.runs(conductorId) : [];
+      // 优先用宿主的轻量投影（不含 result/resultFile，不触发 existsSync）；旧宿主无该方法时回退 ctx.runs
+      const list =
+        ctx && typeof ctx.runsSummary === 'function'
+          ? ctx.runsSummary(conductorId)
+          : ctx && typeof ctx.runs === 'function'
+            ? ctx.runs(conductorId)
+            : [];
       return Array.isArray(list) ? list : [];
     } catch {
       return [];

@@ -28,8 +28,12 @@ module.exports.activate = function activate(ctx) {
   ctx.handle('getUsage', (payload) => {
     const opts = payload && typeof payload === 'object' ? payload : {};
     const conductorId = opts.conductorId ? String(opts.conductorId) : '';
-    const all = (ctx.runs ? ctx.runs(conductorId) : []) || [];
-    let runs = all.map(pickRun);
+    // 优先用宿主的轻量投影（不含 result/resultFile，不触发 existsSync）；旧宿主无该方法时回退 ctx.runs
+    const raw =
+      typeof ctx.runsSummary === 'function'
+        ? ctx.runsSummary(conductorId) || []
+        : (ctx.runs ? ctx.runs(conductorId) : []) || [];
+    let runs = raw.map(pickRun);
     const limit = Number(opts.limit);
     if (Number.isFinite(limit) && limit > 0) runs = runs.slice(0, Math.floor(limit));
     const summary = ctx.usageSummary ? ctx.usageSummary(conductorId) : null;
