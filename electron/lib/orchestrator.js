@@ -22,6 +22,7 @@ const opencodeDb = require('./opencode-db');
 const sessionFavs = require('./session-favs');
 const { handleBusRequest } = require('./bus-routes');
 const agentRegistry = require('./agent-registry');
+const dbBlock = require('./orchestrator/db');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -516,51 +517,13 @@ class Orchestrator extends EventEmitter {
     return rows.length > 0;
   }
 
-  // ---------- 直接读 OpenCode 数据库（服务端 /message 对 CLI run 写入的会话视图会漂移，DB 才是权威）----------
+  // W12-3(M8)：DB 直读方法外迁到 ./orchestrator/db.js（同名转发，签名/返回值不变）
   async runDb(sql) {
-    const r = await opencodeDb.runSql(String(sql));
-    return r && Array.isArray(r.rows) ? r.rows : [];
+    return dbBlock.runDb.call(this, sql);
   }
 
   async dbMessages(sessionId, limit = 60) {
-    const rawSid = String(sessionId || '');
-    if (!rawSid) return [];
-    const sid = sqlQuote(rawSid);
-    const ms = await this.runDb(`SELECT id, data FROM message WHERE session_id=${sid} ORDER BY time_created ASC`);
-    const ps = await this.runDb(`SELECT message_id, data FROM part WHERE session_id=${sid} ORDER BY time_created ASC`);
-    const partsByMsg = {};
-    for (const p of ps) {
-      let d;
-      try {
-        d = JSON.parse(p.data);
-      } catch {
-        continue;
-      }
-      if (!p.message_id) continue;
-      (partsByMsg[p.message_id] = partsByMsg[p.message_id] || []).push(d);
-    }
-    const out = [];
-    for (const m of ms) {
-      let d;
-      try {
-        d = JSON.parse(m.data);
-      } catch {
-        continue;
-      }
-      const role = d.role || d.type || '';
-      if (role !== 'user' && role !== 'assistant') continue;
-      const parts = partsByMsg[m.id] || [];
-      const text = parts
-        .filter((x) => x && x.type === 'text' && typeof x.text === 'string')
-        .map((x) => x.text)
-        .join('\n');
-      if (!text || !text.trim()) continue;
-      let display = text.trim();
-      if (role === 'user') display = display.replace(/^["“”'\s]*【语言铁律｜[\s\S]*?】\n?/, '').trim();
-      if (!display) continue;
-      out.push({ id: m.id, role, text: display });
-    }
-    return out.slice(-Math.max(1, Math.min(200, Number(limit) || 60)));
+    return dbBlock.dbMessages.call(this, sessionId, limit);
   }
 
   // ---------- 多工作（conductors）----------
