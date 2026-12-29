@@ -3,6 +3,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="$DIR/.dev.log"
+# 与 electron/lib/ports.js 的 DEV_SERVER_PORT 保持一致（npm script 里无法引用变量，这里用注释指向唯一数据源）
 PORT=5283
 
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -15,6 +16,7 @@ if [ ! -d node_modules ]; then
 fi
 
 ELECTRON="$DIR/node_modules/.bin/electron"
+# 该路径必须与主进程 app.getPath('userData')（electron/main.js）一致，否则单实例判断会失效
 MARKER="$HOME/Library/Application Support/Cockpit/cockpit.runtime"
 
 # 已在运行（dev server 占用端口）：不再直接拒绝，而是把已运行实例的窗口调回前台。

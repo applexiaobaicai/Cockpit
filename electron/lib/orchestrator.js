@@ -26,6 +26,7 @@ const conductorStore = require('./orchestrator/conductor-store');
 const dispatchBlock = require('./orchestrator/dispatch');
 const { MAX_TAIL, killRunChild } = dispatchBlock;
 const busBlock = require('./orchestrator/bus');
+const { BUS_PORT } = require('./ports');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -491,7 +492,7 @@ class Orchestrator extends EventEmitter {
   }
 
   freePort(start) {
-    return tools.findFreePort(Number(start) || 5272);
+    return tools.findFreePort(Number(start) || BUS_PORT);
   }
 
   // ---------- 会话工具（无头 standalone 模式：不常驻 opencode server）
@@ -2714,7 +2715,7 @@ class Orchestrator extends EventEmitter {
 
   // ---------- 任务派发 ----------
   taskProtocol(run) {
-    const base = (this.bus && this.bus.base) || 'http://127.0.0.1:5272';
+    const base = (this.bus && this.bus.base) || `http://127.0.0.1:${BUS_PORT}`;
     const token = this.getConductorBusToken(run.conductorId || 'conductor');
     const q = token ? 'token=' + encodeURIComponent(token) : '';
     const u = (p, extra = '') => `${base}${p}?${extra ? extra + '&' : ''}${q}`;

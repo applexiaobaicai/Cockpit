@@ -3,10 +3,11 @@
 // 约定：本文件导出的方法以 `this = Orchestrator 实例` 调用（orchestrator.js 保留同名转发方法，签名/返回值不变）。
 const http = require('http');
 const { handleBusRequest } = require('../bus-routes');
+const { BUS_PORT } = require('../ports');
 
 async function startBus() {
   if (this.bus) return;
-  const port = await this.freePort(5272);
+  const port = await this.freePort(BUS_PORT);
   const base = `http://127.0.0.1:${port}`;
   const srv = http.createServer((req, res) => this.onBusRequest(req, res));
   // W4-3（M24）：listen 失败不再静默吞掉

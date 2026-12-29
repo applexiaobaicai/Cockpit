@@ -19,6 +19,7 @@ const llm = require('./lib/llm');
 const plugins = require('./lib/plugins');
 const skills = require('./lib/skills');
 const agentRegistry = require('./lib/agent-registry');
+const { DEFAULT_FE_PORT } = require('./lib/ports');
 
 let win = null;
 let tray = null;
@@ -206,7 +207,7 @@ function servicesFor(p) {
     const scripts = pkg.scripts || {};
     const pfx = nvmPrefix(p.nodeVersion);
     if (scripts['dev:frontend']) list.push({ key: 'fe-frontend', name: '前端·业务端', group: 'frontend', cwd: fe, command: `${pfx}pnpm dev:frontend`, port: 4455 });
-    else if (scripts.dev) list.push({ key: 'fe-frontend', name: '前端', group: 'frontend', cwd: fe, command: `${pfx}pnpm dev`, port: 5173 });
+    else if (scripts.dev) list.push({ key: 'fe-frontend', name: '前端', group: 'frontend', cwd: fe, command: `${pfx}pnpm dev`, port: DEFAULT_FE_PORT });
     if (scripts['dev:backend']) list.push({ key: 'fe-backend', name: '前端·管理端', group: 'frontend', cwd: fe, command: `${pfx}pnpm dev:backend`, port: 4434 });
   }
   if (p.backendDir) {
