@@ -6,18 +6,8 @@ const { EventEmitter } = require('events');
 
 const MAX_BUFFER = 300000;
 
-/**
- * 可用的编码 Agent：kind -> { launch, title, bin }
- * 新增 agent 只需在这里加一行，前端按钮也只读这份约定。
- * - opencode: OpenCode（opencode CLI）
- * - omp: oh-my-pi（https://github.com/can1357/oh-my-pi，CLI 为 omp）
- * - pi: pi-coding-agent（辅助）
- */
-const AGENT_SPECS = {
-  opencode: { launch: 'opencode', title: 'OpenCode', bin: 'opencode' },
-  omp: { launch: 'omp', title: 'oh-my-pi', bin: 'omp' },
-  pi: { launch: 'pi', title: 'pi', bin: 'pi' },
-};
+// 可用的编码 Agent（pty / CLI / 扫描三个维度）已收成单一数据源：electron/lib/agent-registry.js（W12-2 / M38）
+const { ptySpec } = require('./agent-registry');
 
 /** 用登录 shell 检查命令是否可用（含 nvm/别名/函数），与 pty 会话的 PATH 一致 */
 function checkAgentBin(bin) {
@@ -134,7 +124,7 @@ class PtyManager extends EventEmitter {
     const rows = Math.max(5, Number(opts.rows) || 24);
     const shell = process.env.SHELL || '/bin/zsh';
     const requested = String(opts.kind || '');
-    const agent = AGENT_SPECS[requested] || null;
+    const agent = ptySpec(requested);
     const kind = agent ? requested : 'shell';
     const id = `pty-${Date.now().toString(36)}-${++this.seq}`;
     const proc = pty.spawn(shell, ['-l'], {
@@ -152,7 +142,7 @@ class PtyManager extends EventEmitter {
     });
     const s = {
       id,
-      title: opts.title || (agent ? agent.title : 'Shell'),
+      title: opts.title || (agent ? agent.label : 'Shell'),
       kind,
       project: opts.project || '',
       cwd,

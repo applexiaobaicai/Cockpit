@@ -18,6 +18,7 @@ const orchestrator = require('./lib/orchestrator');
 const llm = require('./lib/llm');
 const plugins = require('./lib/plugins');
 const skills = require('./lib/skills');
+const agentRegistry = require('./lib/agent-registry');
 
 let win = null;
 let tray = null;
@@ -455,6 +456,8 @@ function wire() {
   h('tools:gitPull', (dir) => tools.gitPull(dir));
   h('tools:gitCommit', (dir, msg) => tools.gitCommit(dir, msg));
   h('tools:ompSessions', (dir) => tools.ompSessions(dir));
+  // W12-2（M38 / 决策 2 = B）：Agent 描述表由 electron/lib/agent-registry.js 下发给前端按表渲染
+  h('agents:list', () => agentRegistry.list());
 
   // ---- 会话收藏夹（按工程独立，任何改动都广播给所有视图保持同步）----
   const broadcastFav = (dir) => send('fav:changed', { dir });

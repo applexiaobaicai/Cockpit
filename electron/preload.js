@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('devdeck', {
   },
   dialog: { pickFolder: () => ipcRenderer.invoke('dialog:pickFolder') },
   ws: { scan: () => ipcRenderer.invoke('ws:scan') },
+  agents: { list: () => ipcRenderer.invoke('agents:list') },
   project: {
     detail: (dir) => ipcRenderer.invoke('project:detail', dir),
     services: (dir) => ipcRenderer.invoke('project:services', dir),

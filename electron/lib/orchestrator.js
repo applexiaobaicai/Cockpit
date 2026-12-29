@@ -21,6 +21,7 @@ const { writeAtomic } = require('./atomic-write');
 const opencodeDb = require('./opencode-db');
 const sessionFavs = require('./session-favs');
 const { handleBusRequest } = require('./bus-routes');
+const agentRegistry = require('./agent-registry');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -33,17 +34,6 @@ const { handleBusRequest } = require('./bus-routes');
  *   下级任务完成后把“完成提示”注入工作对话，让它总结，同时把结果回写到看板。
  */
 
-const AGENT_LABELS = {
-  opencode: 'OpenCode',
-  claude: 'Claude Code',
-  omp: 'oh-my-pi',
-  cursor: 'Cursor Agent',
-  codex: 'Codex',
-  pi: 'pi',
-  gemini: 'Gemini',
-  aider: 'Aider',
-};
-const CLI_CANDIDATES = ['opencode', 'claude', 'omp', 'cursor', 'codex', 'pi', 'gemini', 'aider'];
 const MAX_TAIL = 8000;
 const CHECK_INTERVAL = 3000;
 const MAX_TASK_DEPTH = 6;
@@ -486,10 +476,11 @@ class Orchestrator extends EventEmitter {
     const now = Date.now();
     if (this.toolsCache && now - this.toolsCache.at < 30000) return this.toolsCache.list;
     const found = await Promise.all(
-      CLI_CANDIDATES.map(async (id) => {
+      agentRegistry.cliIds.map(async (id) => {
         const bin = await this.loginWhich(id);
         if (!bin) return null;
-        return { id, label: AGENT_LABELS[id] || id, bin, kind: 'cli' };
+        const a = agentRegistry.byId(id);
+        return { id, label: (a && a.label) || id, bin, kind: 'cli' };
       }),
     );
     const list = [{ id: 'direct', label: '模型直连', bin: null, kind: 'direct' }, ...found.filter(Boolean)];
@@ -3407,7 +3398,7 @@ class Orchestrator extends EventEmitter {
   async dispatchCli(run) {
     const bin = await this.loginWhich(run.tool);
     if (!bin) throw new Error('未找到 CLI：' + run.tool);
-    const args = cliArgs(run.tool, run.execPrompt || run.prompt);
+    const args = agentRegistry.cliArgsOf(run.tool, run.execPrompt || run.prompt);
     const logPath = path.join(this.logsDir, `${run.id}.log`);
     run.logPath = logPath;
     const fd = fs.openSync(logPath, 'a');
@@ -4446,25 +4437,6 @@ function estimateTokensFromMessages(messages, resp) {
   const output = approx(resp && resp.text);
   const reasoning = approx(resp && resp.reasoning);
   return { input, output, reasoning, cacheRead: 0, cacheWrite: 0, total: input + output + reasoning };
-}
-
-function cliArgs(tool, prompt) {
-  switch (tool) {
-    case 'claude':
-      return ['-p', prompt];
-    case 'codex':
-      return ['exec', prompt];
-    case 'cursor':
-      return ['-p', prompt];
-    case 'gemini':
-      return ['-p', prompt];
-    case 'aider':
-      return ['--message', prompt, '--yes'];
-    case 'omp':
-    case 'pi':
-    default:
-      return [prompt];
-  }
 }
 
 // 模型上下文视图缓存：同一个原始消息对象不重复做压缩字符串处理

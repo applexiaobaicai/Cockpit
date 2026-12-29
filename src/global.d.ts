@@ -6,6 +6,7 @@ interface DevdeckApi {
   store: any;
   dialog: any;
   ws: any;
+  agents: any;
   project: any;
   fe: any;
   be: any;
@@ -38,5 +39,16 @@ interface DevdeckApi {
 declare global {
   interface Window {
     devdeck: DevdeckApi;
+  }
+  /** agents:list（W12-2 / M38）下发的 Agent 描述：来自 electron/lib/agent-registry.js */
+  interface AgentInfo {
+    id: string;
+    label: string;
+    bin?: string;
+    launch?: string;
+    badge?: string;
+    pty?: boolean;
+    cli?: boolean;
+    scan?: boolean;
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -66,11 +66,6 @@ const THEME = {
   brightBlack: '#6a6a78',
 };
 
-/** 编码 Agent 种类（与主进程 electron/lib/pty.js 的 AGENT_SPECS 对应） */
-const AGENT_TITLE: Record<string, string> = { opencode: 'OpenCode', omp: 'oh-my-pi', pi: 'pi' };
-const AGENT_BADGE: Record<string, string> = { opencode: 'AI', omp: 'OMP', pi: 'PI' };
-const isAgentKind = (k?: string): boolean => !!k && k in AGENT_TITLE;
-
 /** 优先选已安装的中文等宽字体；没有就用 Menlo，并靠 rescaleOverlappingGlyphs 收住宽字符 */
 function pickTermFont() {
   const candidates = [
@@ -122,6 +117,12 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
   const [favIds, setFavIds] = useState<Set<string>>(new Set());
   const [currentSid, setCurrentSid] = useState<string | null>(null);
   const [rootTargets, setRootTargets] = useState<{ path: string; label: string; isRoot?: boolean }[]>([]);
+  // W12-2（M38）：编码 Agent 种类/徽标改由主进程 agents:list 下发（单一数据源 electron/lib/agent-registry.js）
+  const [agents, setAgents] = useState<AgentInfo[]>([]);
+  useEffect(() => { api()?.agents?.list?.().then((r: AgentInfo[]) => setAgents(Array.isArray(r) ? r : [])).catch(() => {}); }, []);
+  const AGENT_TITLE = useMemo(() => Object.fromEntries(agents.map((a): [string, string] => [a.id, a.label])) as Record<string, string>, [agents]);
+  const AGENT_BADGE = useMemo(() => Object.fromEntries(agents.map((a): [string, string] => [a.id, a.badge || ''])) as Record<string, string>, [agents]);
+  const isAgentKind = useCallback((k?: string): boolean => !!k && k in AGENT_TITLE, [AGENT_TITLE]);
 
   activeIdRef.current = activeId;
   editingRef.current = editingId;
@@ -403,7 +404,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
         if (activeIdRef.current === key) api().pty.resize(key, term.cols, term.rows);
       }, 120);
     }
-  }, []);
+  }, [isAgentKind]);
 
   // 强制全屏 TUI 全量重绘：先按当前尺寸适配，再发一次「缩 1 列→还原」的 SIGWINCH 脉冲。
   // 注意：绝不能用 term.reset()——它会退出 alternate screen，导致 TUI 花屏、滚轮失效。
@@ -899,20 +900,18 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
           </button>
         )}
         <button className="btn small" onClick={() => setPickerOpen(true)} title="选择历史会话并恢复">继续会话…</button>
-        <OpenTargetsButton
-          small
-          label="＋ OpenCode"
-          targets={openTargetList}
-          onPick={(p) => openIn('opencode', p)}
-          title={openTargetList.length > 1 ? '选择根目录并打开 OpenCode' : '打开 OpenCode'}
-        />
-        <OpenTargetsButton
-          small
-          label="＋ oh-my-pi"
-          targets={openTargetList}
-          onPick={(p) => openIn('omp', p)}
-          title={openTargetList.length > 1 ? '选择根目录并打开 oh-my-pi (omp)' : '打开 oh-my-pi (omp)'}
-        />
+        {agents
+          .filter((a) => a.pty)
+          .map((a) => (
+            <OpenTargetsButton
+              key={a.id}
+              small
+              label={'＋ ' + a.label}
+              targets={openTargetList}
+              onPick={(p) => openIn(a.id, p)}
+              title={openTargetList.length > 1 ? '选择根目录并打开 ' + a.label : '打开 ' + a.label}
+            />
+          ))}
         <OpenTargetsButton
           small
           label="＋ Shell"
