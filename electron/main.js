@@ -525,7 +525,11 @@ function wire() {
   h('orchestrator:answer', (payload) => orchestrator.answerQuestions(payload && payload.conductorId, payload && payload.answers));
   // 作答中间态（已勾选项 / Other / 跳过）落盘：重启后恢复面板勾选状态
   h('orchestrator:questionDraft', (payload) => orchestrator.saveQuestionDraft(payload && payload.conductorId, payload && payload.answers));
-  h('conductor:messages', (conductorId, limit) => orchestrator.conductorMessages(conductorId, limit));
+  // W8-M43：IPC 同时返回新协议（key / items）与旧字段 messages（=== items，内容与旧返回值逐项相同）
+  h('conductor:messages', async (conductorId, limit) => {
+    const view = await orchestrator.conductorMessagesView(conductorId, limit);
+    return { ...view, messages: view.items };
+  });
   h('conductor:send', (payload) => orchestrator.sendToConductor(payload));
   // 聊天框草稿（按 conductorId 隔离持久化）：<conductorDir>/draft.json + draft-attachments/
   h('conductor:draftSave', (conductorId, draft) => orchestrator.saveConductorDraft(conductorId, draft));

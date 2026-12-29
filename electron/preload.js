@@ -111,7 +111,13 @@ contextBridge.exposeInMainWorld('devdeck', {
     ingest: (input) => ipcRenderer.invoke('orchestrator:ingest', input),
     image: (src) => ipcRenderer.invoke('orchestrator:image', src),
     memoryDebug: (conductorId) => ipcRenderer.invoke('orchestrator:memoryDebug', conductorId),
-    messages: (conductorId, limit) => ipcRenderer.invoke('conductor:messages', conductorId, limit),
+    // W8-M43：messages 保持旧签名与旧返回（裸数组，旧调用方零破坏）；新协议用 messagesView（{ key, items }）
+    messages: async (conductorId, limit) => {
+      const res = await ipcRenderer.invoke('conductor:messages', conductorId, limit);
+      if (Array.isArray(res)) return res;
+      return (res && (res.messages || res.items)) || [];
+    },
+    messagesView: (conductorId, limit) => ipcRenderer.invoke('conductor:messages', conductorId, limit),
     send: (payload) => ipcRenderer.invoke('conductor:send', payload),
     draftSave: (conductorId, draft) => ipcRenderer.invoke('conductor:draftSave', conductorId, draft),
     draftLoad: (conductorId) => ipcRenderer.invoke('conductor:draftLoad', conductorId),

@@ -2826,7 +2826,10 @@ class Orchestrator extends EventEmitter {
     this.ensureConductorHistory(conductor);
     const out = [];
     const src = ((conductor && conductor.messages) || []).filter((m) => m && (m.role === "user" || m.role === "assistant"));
-    for (let i = 0; i < src.length; i++) {
+    // W8-M43：从尾部向前累计到 limit 条即停（不再全量构造再 slice）；item.id 仍用原下标 "m" + i，
+    // 结果 out.reverse() 恢复时间正序，返回值与旧实现逐项相同
+    const want = Math.max(1, Math.min(200, Number(limit) || 60));
+    for (let i = src.length - 1; i >= 0 && out.length < want; i--) {
       const m = src[i];
       if (m.role === "assistant") {
         const text = typeof m.content === "string" ? m.content : "";
@@ -2847,7 +2850,24 @@ class Orchestrator extends EventEmitter {
         out.push(item);
       }
     }
-    return out.slice(-Math.max(1, Math.min(200, Number(limit) || 60)));
+    out.reverse();
+    return out;
+  }
+
+  // W8-M43：会话历史的新协议（{ key, items }）。items 恒为完整列表（与 conductorMessages 的返回值完全相同，
+  // 不省略），key 与前端 OrchestratorConsole.tsx 的 key 口径一致（长度 + 末条 id/text/reasoning/attachments），
+  // 便于调用方在 key 未变时短路重渲染；旧协议（裸数组）仍由 conductorMessages 提供。
+  async conductorMessagesView(conductorId, limit = 60) {
+    const items = await this.conductorMessages(conductorId, limit);
+    const last = items[items.length - 1];
+    const key = [
+      items.length,
+      (last && last.id) || '',
+      (last && last.text && last.text.length) || 0,
+      (last && last.reasoning && last.reasoning.length) || 0,
+      (last && last.attachments && last.attachments.length) || 0,
+    ].join(':');
+    return { key, items };
   }
 
   // ---- 模型设置 ----
