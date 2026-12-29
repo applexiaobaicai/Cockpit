@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import monaco from '../monaco';
 import { langOf } from '../langOf';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -64,7 +65,7 @@ export default function DiffReviewModal({
       const refs = await api().tools.gitRefs(dir);
       setChanges(parseChanges(refs?.changes || []));
     } catch (e: any) {
-      toast('读取变更失败：' + (e?.message || e), true);
+      failToast(toast, '读取变更', e);
     }
   }, [dir, toast]);
   useEffect(() => {
@@ -93,7 +94,7 @@ export default function DiffReviewModal({
         setDirty(false);
         setLint(null);
       } catch (e: any) {
-        toast('读取文件失败：' + (e?.message || e), true);
+        failToast(toast, '读取文件', e);
       } finally {
         setLoading(false);
       }
@@ -137,7 +138,7 @@ export default function DiffReviewModal({
       setDirty(false);
       toast('已保存 ' + sel);
     } catch (e: any) {
-      toast('保存失败：' + (e?.message || e), true);
+      failToast(toast, '保存', e);
     }
   }, [sel, toast]);
 
@@ -164,7 +165,7 @@ export default function DiffReviewModal({
       }
       toast(r.ok ? `Lint：${(r.messages || []).length} 条问题` : r.error || 'Lint 失败', !r.ok);
     } catch (e: any) {
-      toast('Lint 失败：' + (e?.message || e), true);
+      failToast(toast, 'Lint ', e);
     } finally {
       setLinting(false);
     }
