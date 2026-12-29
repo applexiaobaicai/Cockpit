@@ -3,36 +3,14 @@ import RichMarkdown, { ChatImage } from './RichMarkdown';
 import { Modal } from './Modal';
 import SessionPicker, { type ResumeItem } from './SessionPicker';
 import QuestionsPanel, { type PendingQuestions } from './QuestionsPanel';
-import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
+import { fmtPct, fmtTokens, type UsageInfo } from '../usage';
 import { PluginSlot } from '../pluginUi';
-import { conductorStats, statusDotClass } from './orchestratorUtils';
+import { conductorStats, type Run } from './orchestratorUtils';
+import RunRow, { SubRunRow } from './RunRow';
 
 const api = () => window.devdeck;
 const hasMultiConductors = () => typeof api()?.orchestrator?.conductors === 'function';
 
-interface Run {
-  id: string;
-  title: string;
-  project: string;
-  tool: string;
-  status: string;
-  sessionId: string | null;
-  pid: number | null;
-  startedAt: number;
-  endedAt: number | null;
-  result: string;
-  error: string;
-  source?: any;
-  parentId?: string | null;
-  rootId?: string;
-  conductorId?: string;
-  depth?: number;
-  callbackTargets?: string[];
-  callbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; woken?: boolean; wakeRunId?: string | null; notifyOnly?: boolean; error?: string }[];
-  notifyCallbacks?: { id: string; from: string; target?: string; kind?: string; text: string; ts?: number; note?: string }[];
-  prompt?: string;
-  usage?: UsageInfo | null;
-}
 interface Attachment {
   id?: string;
   name?: string;
@@ -63,28 +41,6 @@ interface Props {
   selected?: string | null;
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  running: '运行中',
-  done: '已完成',
-  error: '失败',
-  aborted: '已中止',
-  interrupted: '已中断',
-  queued: '排队中',
-};
-
-function fmtElapsed(run: Run) {
-  const end = run.endedAt || Date.now();
-  // 运行中按墙钟向下取整（整秒才 +1）；已结束任务保持原四舍五入
-  const raw = (end - (run.startedAt || end)) / 1000;
-  const s = Math.max(0, run.endedAt ? Math.round(raw) : Math.floor(raw));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m${s % 60}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h${m % 60}m`;
-}
-
-
 const AT_IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 const AT_TEXT_EXTS = new Set([
   'txt', 'text', 'md', 'markdown', 'json', 'jsonc', 'json5', 'xml', 'html', 'htm', 'xhtml',
@@ -101,28 +57,6 @@ function fmtSize(n?: number) {
   if (v < 1024) return v + ' B';
   if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
   return (v / 1024 / 1024).toFixed(1) + ' MB';
-}
-
-function RunUsage({ usage, running }: { usage?: UsageInfo | null; running?: boolean }) {
-  if (!usage) {
-    return (
-      <div className="orch-usage muted">
-        {running ? '用量统计中…（结束时解析日志）' : '暂无用量数据'}
-      </div>
-    );
-  }
-  return (
-    <div className="orch-usage" title={usageTip(usage)}>
-      <span className="usage-chip">缓存命中 <b>{fmtPct(usage.cacheHitRate)}</b></span>
-      <span className="usage-chip">输入缓存（缓存读） <b>{fmtTokens(usage.cacheRead)}</b></span>
-      <span className="usage-chip">输出缓存（缓存写） <b>{fmtTokens(usage.cacheWrite)}</b></span>
-      <span className="usage-chip">上下文 <b>{fmtTokens(usage.contextTokens)}</b></span>
-      <span className="muted">
-        {usage.steps} 步 · 总计 {fmtTokens(usage.total)}
-        {fmtCost(usage.cost) ? ` · ${fmtCost(usage.cost)}` : ''}
-      </span>
-    </div>
-  );
 }
 
 function sameStrArr(a: string[], b: string[]) {
@@ -2011,17 +1945,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
               <div className="orch-sub-empty muted">该会话暂无任务记录</div>
             )}
             {activeSubRuns.map((r) => (
-              <div
-                key={r.id}
-                className="orch-sub-run"
-                title={`${r.title} · ${STATUS_LABEL[r.status] || r.status}${r.tool ? ' · ' + r.tool : ''}${r.project ? ' · ' + r.project : ''}`}
-              >
-                <span className={statusDotClass(r.status)} />
-                <span className="orch-sub-run-title">{r.title}</span>
-                <span className="orch-sub-run-status muted">{STATUS_LABEL[r.status] || r.status}</span>
-                {r.tool && <span className="pill">{r.tool}</span>}
-                {r.project && <span className="orch-sub-run-proj mono">{r.project}</span>}
-              </div>
+              <SubRunRow key={r.id} r={r} />
             ))}
           </div>
         )}
@@ -2444,85 +2368,15 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           )}
           {myRuns.length === 0 && <div className="muted">暂无任务。工作派发后会显示在这里。</div>}
           {visibleRuns.map((r) => (
-            <div key={r.id} className={'orch-run status-' + r.status}>
-              <div className="orch-run-head">
-                <span className={statusDotClass(r.status)} />
-                <span className="orch-run-title">{r.title}</span>
-                <span className="pill">{r.tool}</span>
-                <span className="muted">{STATUS_LABEL[r.status] || r.status} · {fmtElapsed(r)}</span>
-                <div className="spacer" />
-                {r.status === 'running' && (
-                  <button className="btn small danger" onClick={() => abort(r.id)}>
-                    中止
-                  </button>
-                )}
-                {r.status === 'running' && (
-                  <button
-                    className="btn small danger"
-                    title={`中止该任务及其全部子孙任务（子孙中运行中 ${runningKidsMap.get(r.id) || 0} 个；已完成的不受影响）`}
-                    onClick={() => abortTree(r)}
-                  >
-                    中止整棵树
-                    {(runningKidsMap.get(r.id) || 0) > 0 ? ` (+${runningKidsMap.get(r.id) || 0})` : ''}
-                  </button>
-                )}
-                {r.sessionId && (
-                  <button
-                    className="btn small primary orch-run-continue"
-                    title={`在该任务所属工作的二级区域生成会话 tab，并复用该会话的 Agent 继续工作（会话 ${r.sessionId}）`}
-                    onClick={() => continueRun(r)}
-                  >
-                    继续会话
-                  </button>
-                )}
-                <button className="btn small" onClick={() => openLog(r.id)}>
-                  日志
-                </button>
-              </div>
-              <div className="orch-run-proj mono">{r.project}</div>
-              <div className="orch-run-rel mono" title="任务在网络中的关系">
-                父任务：{r.parentId || '工作'} · 层级：{r.depth || 0} · 回调 →{' '}
-                {(r.callbackTargets && r.callbackTargets.length ? r.callbackTargets : [r.parentId || 'conductor'])
-                  .map((t) => (t === 'conductor' ? '工作' : t))
-                  .join(' / ')}
-              </div>
-              <RunUsage usage={r.usage} running={r.status === 'running'} />
-              {r.error && <div className="orch-err">{r.error}</div>}
-              {r.callbacks && r.callbacks.length > 0 && (
-                <details className="orch-run-result orch-run-cbs">
-                  <summary>收到回调（{r.callbacks.length}）</summary>
-                  {r.callbacks.map((c) => (
-                    <div key={c.id} className="orch-cb-item">
-                      <div className="mono">
-                        {c.from} → {c.target || r.id} · {c.kind || 'callback'} ·{' '}
-                        {c.notifyOnly ? '仅通知（未唤醒）' : c.woken ? '已唤醒' : '排队 / 待投递'}
-                        {c.wakeRunId ? ' → ' + c.wakeRunId : ''}
-                      </div>
-                      <pre>{c.text}</pre>
-                    </div>
-                  ))}
-                </details>
-              )}
-              {r.notifyCallbacks && r.notifyCallbacks.length > 0 && (
-                <details className="orch-run-result orch-run-cbs">
-                  <summary>中止回调（仅通知 {r.notifyCallbacks.length}）</summary>
-                  {r.notifyCallbacks.map((c) => (
-                    <div key={c.id} className="orch-cb-item">
-                      <div className="mono">
-                        {c.from} → {c.target || 'conductor'} · {c.kind || 'callback'} · 仅通知（未唤醒目标）
-                      </div>
-                      <pre>{c.text}</pre>
-                    </div>
-                  ))}
-                </details>
-              )}
-              {r.result && (
-                <details className="orch-run-result">
-                  <summary>结果摘要</summary>
-                  <pre>{r.result.slice(-2000)}</pre>
-                </details>
-              )}
-            </div>
+            <RunRow
+              key={r.id}
+              r={r}
+              runningKidsMap={runningKidsMap}
+              abort={abort}
+              abortTree={abortTree}
+              continueRun={continueRun}
+              openLog={openLog}
+            />
           ))}
           {myRuns.length > RUNS_PAGE_SIZE && (
             <div style={{ marginTop: 8 }}>
