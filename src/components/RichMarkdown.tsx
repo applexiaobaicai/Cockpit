@@ -498,6 +498,14 @@ function RichMarkdown({
   }, [streaming]);
 
   if (!text) return null;
+  if (streaming) {
+    // W9-4(M7-b)：流式期不做全量 markdown 解析（O(已生成长度) 的 remark/rehype 每 delta 重跑），结束后再解析一次
+    return (
+      <div className="orch-md">
+        <pre className="orch-md-streaming">{text}</pre>
+      </div>
+    );
+  }
   return (
     <div className="orch-md">
       <ReactMarkdown

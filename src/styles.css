@@ -505,6 +505,7 @@ label.field span { display: block; color: var(--text2); margin-bottom: 3px; font
 .orch-md { font-size: 12.5px; line-height: 1.65; }
 .orch-md > :first-child { margin-top: 0; }
 .orch-md > :last-child { margin-bottom: 0; }
+.orch-md-streaming { white-space: pre-wrap; word-break: break-word; }
 .orch-md p { margin: 5px 0; }
 .orch-md h1 { font-size: 18px; line-height: 1.35; margin: 12px 0 6px; }
 .orch-md h2 { font-size: 16px; line-height: 1.4; margin: 12px 0 6px; }
