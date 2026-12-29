@@ -196,7 +196,7 @@ contextBridge.exposeInMainWorld('devdeck', {
     delete: (id) => ipcRenderer.invoke('sessions:delete', id),
     favList: () => ipcRenderer.invoke('sessfav:list'),
     favToggle: (id) => ipcRenderer.invoke('sessfav:toggle', id),
-    onFavChanged: (cb) => on('sessfav:changed', cb),
+    onSessFavChanged: (cb) => on('sessfav:changed', cb),
   },
   notify: (title, body) => ipcRenderer.invoke('notify', title, body),
   clip: { write: (text) => ipcRenderer.invoke('clip:write', text) },

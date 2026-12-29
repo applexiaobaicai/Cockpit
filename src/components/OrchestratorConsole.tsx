@@ -157,7 +157,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
       .sessions.favList()
       .then((l: any) => setFavIds(new Set(Array.isArray(l) ? l : [])))
       .catch(() => {});
-    const off = api().sessions.onFavChanged((e: any) => {
+    const off = api().sessions.onSessFavChanged((e: any) => {
       if (e && e.id) {
         setFavIds((prev) => {
           const n = new Set(prev);
