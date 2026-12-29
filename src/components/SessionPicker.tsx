@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Modal } from './Modal';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -223,7 +224,7 @@ export default function SessionPicker({ dir, scanDir, toast, onClose, onResume }
       await loadFavs();
       toast('已加入收藏');
     } catch (e: any) {
-      toast('收藏失败：' + (e?.message || e), true);
+      failToast(toast, '收藏', e);
     }
   };
   const removeFav = async (f: Favorite) => {
@@ -231,7 +232,7 @@ export default function SessionPicker({ dir, scanDir, toast, onClose, onResume }
       await api().fav.remove(dir, f.id);
       await loadFavs();
     } catch (e: any) {
-      toast('移除失败：' + (e?.message || e), true);
+      failToast(toast, '移除', e);
     }
   };
   const commitRename = async (f: Favorite) => {
@@ -243,7 +244,7 @@ export default function SessionPicker({ dir, scanDir, toast, onClose, onResume }
       await api().fav.update(dir, id, { title });
       await loadFavs();
     } catch (e: any) {
-      toast('重命名失败：' + (e?.message || e), true);
+      failToast(toast, '重命名', e);
     }
   };
 
