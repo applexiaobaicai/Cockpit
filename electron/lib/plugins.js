@@ -234,6 +234,11 @@ class PluginManager {
         if (!this.orchestrator || typeof this.orchestrator.listRuns !== 'function') return [];
         return this.orchestrator.listRuns(conductorId, opts || {});
       },
+      // 轻量投影（不含 result/resultFile，不触发 existsSync）：轮询/统计类插件优先用它；runs 的全量语义不变
+      runsSummary: (conductorId, opts) => {
+        if (!this.orchestrator || typeof this.orchestrator.listRunSummaries !== 'function') return [];
+        return this.orchestrator.listRunSummaries(conductorId, opts || {});
+      },
       // 用量汇总（口径见 electron/lib/usage.js）
       usageSummary: (conductorId) => {
         if (!this.orchestrator || typeof this.orchestrator.usageSummary !== 'function') return null;
