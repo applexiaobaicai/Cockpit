@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { errText } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -103,7 +104,7 @@ export default function SkillsCenter({
         applyList(res);
         setError('');
       } catch (e: any) {
-        const msg = '读取 skills 失败：' + (e?.message || e);
+        const msg = '读取 skills 失败：' + errText(e);
         setError(msg);
         if (!silent) toast?.(msg, true);
       } finally {
@@ -171,7 +172,7 @@ export default function SkillsCenter({
       dirtyRef.current = false;
       setDirty(false);
     } catch (e: any) {
-      const msg = '读取 skill 失败：' + (e?.message || e);
+      const msg = '读取 skill 失败：' + errText(e);
       setFormError(msg);
       toast?.(msg, true);
     }
@@ -256,7 +257,7 @@ export default function SkillsCenter({
       await load(true);
       toast?.(`已保存${savedScope === 'core' ? '核心' : '私有'} skill：${data.id}`);
     } catch (e: any) {
-      const msg = '保存失败：' + (e?.message || e);
+      const msg = '保存失败：' + errText(e);
       setFormError(msg);
       toast?.(msg, true);
     } finally {
@@ -279,7 +280,7 @@ export default function SkillsCenter({
       await load(true);
       toast?.(`${s.name || s.id} 已${enabled ? '启用' : '停用'}`);
     } catch (e: any) {
-      const msg = `${enabled ? '启用' : '停用'}失败：` + (e?.message || e);
+      const msg = `${enabled ? '启用' : '停用'}失败：` + errText(e);
       setError(msg);
       toast?.(msg, true);
       await load(true);
@@ -311,7 +312,7 @@ export default function SkillsCenter({
       await load(true);
       toast?.(`已删除 skill：${s.id}`);
     } catch (e: any) {
-      const msg = '删除失败：' + (e?.message || e);
+      const msg = '删除失败：' + errText(e);
       setError(msg);
       toast?.(msg, true);
     } finally {
