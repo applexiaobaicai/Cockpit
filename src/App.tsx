@@ -7,6 +7,7 @@ import BranchModal from './components/BranchModal';
 import Splitter from './components/Splitter';
 import EditorOpenButtons from './components/EditorOpenButtons';
 import OpenTargetsButton from './components/OpenTargetsButton';
+import { failToast } from './utils/toast';
 
 const FileViewer = lazy(() => import('./components/FileViewer'));
 const OrchestratorConsole = lazy(() => import('./components/OrchestratorConsole'));
@@ -370,7 +371,7 @@ export default function App() {
         /* ignore */
       }
     } catch (e: any) {
-      if (seq === beSeqRef.current) toast('读取后端配置失败：' + (e?.message || e), true);
+      if (seq === beSeqRef.current) failToast(toast, '读取后端配置', e);
     } finally {
       if (seq === beSeqRef.current) setBeLoading(false);
     }
@@ -439,7 +440,7 @@ export default function App() {
       toast(`已启动：${svc.name}${info?.port ? ' :' + info.port : ''}${info?.bumped ? '（原端口被占用，已换端口）' : ''}`);
       refreshProcs();
     } catch (e: any) {
-      toast('启动失败：' + (e?.message || e), true);
+      failToast(toast, '启动', e);
     }
   };
   const stopService = async (id: string, name?: string) => {
@@ -478,7 +479,7 @@ export default function App() {
       }
       refreshProcs();
     } catch (e: any) {
-      toast('编译重启失败：' + (e?.message || e), true);
+      failToast(toast, '编译重启', e);
     } finally {
       setBeBuildBusy(false);
     }
@@ -495,7 +496,7 @@ export default function App() {
       }
       refreshProcs();
     } catch (e: any) {
-      toast('Clean 失败：' + (e?.message || e), true);
+      failToast(toast, 'Clean ', e);
     } finally {
       setBeCleanBusy(false);
     }
@@ -566,7 +567,7 @@ export default function App() {
       if (fn) await fn();
       toast('已刷新');
     } catch (e: any) {
-      toast('刷新失败：' + (e?.message || e), true);
+      failToast(toast, '刷新', e);
     } finally {
       setTabRefreshing(false);
     }
@@ -591,7 +592,7 @@ export default function App() {
       setEnvFormOpen(false);
       setFeConfig(await api().fe.getConfig(detail.frontendDir));
     } catch (e: any) {
-      toast('新建失败：' + (e.message || e), true);
+      failToast(toast, '新建', e);
     }
   };
   const delEnv = async (key: string) => {
@@ -603,7 +604,7 @@ export default function App() {
       setFeConfig(c);
       setFeServerEnv(c.serverEnv || '');
     } catch (e: any) {
-      toast('删除失败：' + (e.message || e), true);
+      failToast(toast, '删除', e);
     }
   };
   const saveBeField = async (key: string, value: string) => {
@@ -622,7 +623,7 @@ export default function App() {
         setBeProfiles(ps.profiles);
         await loadBeProfile(detail.backendDir, file);
       } catch (e: any) {
-        toast('创建失败：' + (e.message || e), true);
+        failToast(toast, '创建', e);
       }
     });
   };
@@ -637,7 +638,7 @@ export default function App() {
       if (ps.profiles[0]) await loadBeProfile(detail.backendDir, ps.profiles[0].file);
       else setBeVals({});
     } catch (e: any) {
-      toast('删除失败：' + (e.message || e), true);
+      failToast(toast, '删除', e);
     }
   };
 
@@ -684,7 +685,7 @@ export default function App() {
       bumpTree();
       refreshScan();
     } catch (e: any) {
-      toast('粘贴失败：' + (e.message || e), true);
+      failToast(toast, '粘贴', e);
     }
   };
   const moveInto = async (dest: string) => {
@@ -696,7 +697,7 @@ export default function App() {
       bumpTree();
       refreshScan();
     } catch (e: any) {
-      toast('移动失败：' + (e.message || e), true);
+      failToast(toast, '移动', e);
     }
   };
   const deleteItem = async (p: string, permanent = false) => {
@@ -709,7 +710,7 @@ export default function App() {
       bumpTree();
       refreshScan();
     } catch (e: any) {
-      toast('删除失败：' + (e.message || e), true);
+      failToast(toast, '删除', e);
     }
   };
   const renameItem = (p: string, isDir: boolean) => {
@@ -722,7 +723,7 @@ export default function App() {
         bumpTree();
         refreshScan();
       } catch (e: any) {
-        toast('重命名失败：' + (e.message || e), true);
+        failToast(toast, '重命名', e);
       }
     });
   };
@@ -734,7 +735,7 @@ export default function App() {
         toast('已创建：' + v);
         bumpTree();
       } catch (e: any) {
-        toast('创建失败：' + (e.message || e), true);
+        failToast(toast, '创建', e);
       }
     });
   };
@@ -751,7 +752,7 @@ export default function App() {
       setTab('logs');
       bumpTree();
     } catch (e: any) {
-      toast('拉取失败：' + (e.message || e), true);
+      failToast(toast, '拉取', e);
     }
   };
 
