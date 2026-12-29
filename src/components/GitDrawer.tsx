@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import EditorOpenButtons from './EditorOpenButtons';
 import GitTerminal from './GitTerminal';
+import { errText, failToast } from '../utils/toast';
 
 const DiffReviewModal = lazy(() => import('./DiffReviewModal'));
 
@@ -75,7 +76,7 @@ export default function GitDrawer({ dir, toast, onClose, onBranchChange, width }
         setCommits([]);
       }
     } catch (e: any) {
-      toast('读取 Git 失败：' + (e?.message || e), true);
+      failToast(toast, '读取 Git ', e);
     } finally {
       setLoading(false);
     }
@@ -158,7 +159,7 @@ export default function GitDrawer({ dir, toast, onClose, onBranchChange, width }
       const r = await api().tools.gitDiffFile(dir, file);
       setDiffText(r?.untracked ? '（新文件预览）\n' + (r.preview || '') : r?.diff || '（无 diff）');
     } catch (e: any) {
-      setDiffText('读取 diff 失败：' + (e?.message || e));
+      setDiffText('读取 diff 失败：' + errText(e));
     } finally {
       setDiffLoading(null);
     }
