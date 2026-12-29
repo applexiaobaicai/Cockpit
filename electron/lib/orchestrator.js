@@ -129,6 +129,7 @@ class Orchestrator extends EventEmitter {
     this.conductorsIndexFile = '';
     this.runs = new Map();
     this.usageCache = new Map();
+    this.resultFileCache = new Map();
     this.checker = null;
     this.ensuring = null;
     this.persistTimer = null;
@@ -281,6 +282,8 @@ class Orchestrator extends EventEmitter {
     } catch {
       return '';
     }
+    // 结果文件刚写入/覆盖：清掉 resultFileExists 的缓存，避免读到旧的 false
+    this.resultFileCache.delete(run.id);
     return this.resultFileRelPath(run.id);
   }
 
@@ -298,13 +301,20 @@ class Orchestrator extends EventEmitter {
   }
 
   resultFileExists(runId) {
+    const hit = this.resultFileCache.get(runId);
+    if (hit !== undefined) return hit;
     const file = this.resultFilePath(runId);
     if (!file) return false;
+    let ok = false;
     try {
-      return fs.existsSync(file);
+      ok = fs.existsSync(file);
     } catch {
-      return false;
+      ok = false;
     }
+    const r = this.runs.get(runId);
+    const terminal = !r || r.status !== 'running'; // 只在终态缓存（运行中结果文件可能刚创建）
+    if (terminal) this.resultFileCache.set(runId, ok);
+    return ok;
   }
 
   readRunResultFile(runId) {
