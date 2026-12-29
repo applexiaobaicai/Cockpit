@@ -134,10 +134,8 @@ export default function TokenThroughputPanel({ toast }: { toast?: (msg: string, 
   useEffect(() => {
     load();
     const off = api().plugins.onUpdate(() => load(true));
-    const t = window.setInterval(() => load(true), 2000);
     return () => {
       if (typeof off === 'function') off();
-      window.clearInterval(t);
     };
   }, [load]);
 

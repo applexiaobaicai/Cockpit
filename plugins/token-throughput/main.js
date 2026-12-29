@@ -20,7 +20,7 @@
  *   total 含 input/cache 读取（上下文灌入），不等于"产出"，故不采用。
  * - 只统计本工作 / conductor 自己的 runs：runs 一律经 ctx.runs(conductorId) 取（conductorId 来自 payload，
  *   缺省回退读 conductors.json 的 activeId，再回退 'conductor'；不传空串去扫全部 conductor 的 runs）。
- * - 只读日志文件：不注册定时器、不改 orchestrator；每次 handler 调用按 (ino, size, mtime) 增量读（只读新追加的字节），
+ * - 只读日志文件：不改 orchestrator；只注册一个 2s 的轻量 tick 推送定时器（不读文件、不算数据），每次 handler 调用按 (ino, size, mtime) 增量读（只读新追加的字节），
  *   首次最多回读文件尾部 2MB。
  * - 边界：日志轮转（inode 变化）/截断（size 变小）→ 重置缓存重读；空文件、缺文件、提前结束的残缺行、字段不全的
  *   `[usage]` 行一律跳过；任何异常都不外抛（降级为 idle 空态）。
@@ -34,6 +34,7 @@ const WINDOWS = [5, 15, 60];
 const DEFAULT_WINDOW = 15;
 const SERIES_MS = 60 * 1000;
 const GRANULARITY_MS = 2000;
+const PUSH_INTERVAL_MS = 2000; // 推送 tick 间隔（面板/头部改由插件推送驱动）
 const RETENTION_MS = 10 * 60 * 1000; // 事件缓存保留时长（最近 10 分钟）
 const RECENT_RUN_MS = 60 * 1000; // 非 running 的 run：开始/结束在 60s 内才纳入候选
 const MAX_FIRST_READ = 2 * 1024 * 1024; // 首次打开日志最多回读尾部 2MB
@@ -385,8 +386,22 @@ module.exports.activate = function activate(ctx) {
     }
   });
 
+  // 推送通道：每 PUSH_INTERVAL_MS 发一次轻量 tick（不读文件、不算数据），渲染侧收到后自行 getThroughput 取数。
+  // 旧宿主不提供 ctx.emit 时不注册定时器（无消费者，且避免定时器阻止进程退出）。
+  let pushTimer = null;
+  if (ctx && typeof ctx.emit === 'function') {
+    pushTimer = setInterval(() => {
+      try {
+        ctx.emit({ type: 'tick' });
+      } catch {
+        /* ignore */
+      }
+    }, PUSH_INTERVAL_MS);
+  }
+
   if (ctx && typeof ctx.log === 'function') ctx.log('token-throughput plugin activated');
   return function deactivate() {
+    if (pushTimer) clearInterval(pushTimer);
     logCache.clear();
     try {
       if (ctx && typeof ctx.log === 'function') ctx.log('token-throughput plugin deactivated');
