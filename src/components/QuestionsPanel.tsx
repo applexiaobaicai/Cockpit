@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -175,7 +176,7 @@ export default function QuestionsPanel({ conductorId, data, toast, onDone }: Pro
         setCursor(0);
         onDone?.();
       } catch (e: any) {
-        toast?.('提交答案失败：' + (e?.message || e), true);
+        failToast(toast, '提交答案', e);
       } finally {
         setSubmitting(false);
       }
