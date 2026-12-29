@@ -50,5 +50,9 @@ declare global {
     pty?: boolean;
     cli?: boolean;
     scan?: boolean;
+    /** SessionPicker 胶囊标签（缺省回退 label；cursor 用 'Cursor'） */
+    sessionLabel?: string;
+    /** 终端工具栏是否渲染「＋ <label>」按钮（与原前端一致：只有 opencode / omp） */
+    terminal?: boolean;
   }
 }

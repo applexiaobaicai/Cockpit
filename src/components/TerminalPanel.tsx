@@ -901,7 +901,7 @@ export default function TerminalPanel({ project, projectName, toast, queue }: Pr
         )}
         <button className="btn small" onClick={() => setPickerOpen(true)} title="选择历史会话并恢复">继续会话…</button>
         {agents
-          .filter((a) => a.pty)
+          .filter((a) => a.terminal)
           .map((a) => (
             <OpenTargetsButton
               key={a.id}

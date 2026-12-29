@@ -65,7 +65,7 @@ export default function SessionPicker({ dir, scanDir, toast, onClose, onResume }
   // W12-2（M38）：Agent 标签改由主进程 agents:list 下发（单一数据源 electron/lib/agent-registry.js）
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   useEffect(() => { api()?.agents?.list?.().then((r: AgentInfo[]) => setAgents(Array.isArray(r) ? r : [])).catch(() => {}); }, []);
-  const AGENT_LABEL = useMemo(() => Object.fromEntries(agents.map((a): [string, string] => [a.id, a.label])) as Record<string, string>, [agents]);
+  const AGENT_LABEL = useMemo(() => Object.fromEntries(agents.map((a): [string, string] => [a.id, a.sessionLabel || a.label])) as Record<string, string>, [agents]);
   const agentPill = (agent?: string) => {
     const a = agent || 'opencode';
     return (
