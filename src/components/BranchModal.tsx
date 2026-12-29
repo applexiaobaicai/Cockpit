@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Modal } from './Modal';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -46,7 +47,7 @@ export default function BranchModal({ dir, projectName, toast, onClose, onChange
       setRefs(r);
       setFromBranch((prev) => prev || r.current || '');
     } catch (e: any) {
-      toast('读取分支失败：' + (e?.message || e), true);
+      failToast(toast, '读取分支', e);
     } finally {
       setLoading(false);
     }
@@ -72,7 +73,7 @@ export default function BranchModal({ dir, projectName, toast, onClose, onChange
         toast('切换失败：' + r.out, true);
       }
     } catch (e: any) {
-      toast('切换失败：' + (e?.message || e), true);
+      failToast(toast, '切换', e);
     } finally {
       setBusy(false);
     }
@@ -93,7 +94,7 @@ export default function BranchModal({ dir, projectName, toast, onClose, onChange
         toast('创建失败：' + r.out, true);
       }
     } catch (e: any) {
-      toast('创建失败：' + (e?.message || e), true);
+      failToast(toast, '创建', e);
     } finally {
       setBusy(false);
     }
