@@ -163,8 +163,10 @@ class Orchestrator extends EventEmitter {
     this.chatFile = path.join(this.root, 'conductor-chat.json');
     this.loadConductors();
     // 载入历史运行记录（重启后标记为 interrupted）
+    // W7-6：run 记录优先读独立文件 orchestrator-runs.json；读不到（老数据/文件缺失）回退 devdeck.json 的 orchestrator.runs
     const saved = store.read().orchestrator || {};
-    for (const r of saved.runs || []) {
+    const savedRuns = store.readRuns();
+    for (const r of savedRuns || saved.runs || []) {
       const run = { ...r, child: null };
       if (run.status === 'running' || run.status === 'queued') {
         run.status = 'interrupted';
@@ -435,7 +437,14 @@ class Orchestrator extends EventEmitter {
     try {
       // 持久化保留全量 result（persistedRun：不含 resultPreview/logTail 等投影字段，与 P0 之前 state 等价）
       const saved = [...this.runs.values()].map((r) => this.persistedRun(r));
-      store.patch({ orchestrator: { conductorId: this.conductorId, runs: saved } });
+      // W7-6：run 记录落独立文件（orchestrator-runs.json，紧凑 JSON）；devdeck.json 只留兼容壳
+      store.writeRuns(saved);
+      store.patch({
+        orchestrator: {
+          conductorId: this.conductorId,
+          runs: saved.map((r) => ({ id: r.id, status: r.status, endedAt: r.endedAt || null })),
+        },
+      });
     } catch {
       /* ignore */
     }
