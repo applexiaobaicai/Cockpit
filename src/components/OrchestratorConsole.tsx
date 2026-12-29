@@ -5,6 +5,7 @@ import SessionPicker, { type ResumeItem } from './SessionPicker';
 import QuestionsPanel, { type PendingQuestions } from './QuestionsPanel';
 import { fmtCost, fmtPct, fmtTokens, usageTip, type UsageInfo } from '../usage';
 import { PluginSlot } from '../pluginUi';
+import { conductorStats, statusDotClass } from './orchestratorUtils';
 
 const api = () => window.devdeck;
 const hasMultiConductors = () => typeof api()?.orchestrator?.conductors === 'function';
@@ -2015,7 +2016,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                 className="orch-sub-run"
                 title={`${r.title} · ${STATUS_LABEL[r.status] || r.status}${r.tool ? ' · ' + r.tool : ''}${r.project ? ' · ' + r.project : ''}`}
               >
-                <span className={'dot ' + (r.status === 'running' ? 'run' : r.status === 'error' ? 'err' : 'stop')} />
+                <span className={statusDotClass(r.status)} />
                 <span className="orch-sub-run-title">{r.title}</span>
                 <span className="orch-sub-run-status muted">{STATUS_LABEL[r.status] || r.status}</span>
                 {r.tool && <span className="pill">{r.tool}</span>}
@@ -2204,11 +2205,8 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
             <div className="orch-conductor-list">
               {conductors.map((c) => {
                 const cid = c.id;
-                const cRuns = runs.filter((r) => (r.conductorId || 'conductor') === cid);
-                const cRunning = cRuns.filter((r) => r.status === 'running').length;
+                const { cRuns, cRunning, lastRunTs, lastActive } = conductorStats(runs, c);
                 const busy = cRunning > 0 || !!(streams[cid] && streams[cid].active);
-                const lastRunTs = cRuns.reduce((m, r) => Math.max(m, r.endedAt || r.startedAt || 0), 0);
-                const lastActive = Math.max(lastRunTs, c.updatedAt || 0, c.createdAt || 0);
                 const dragging = dragCid === cid;
                 const dragOver = !!dragCid && dragOverCid === cid && dragCid !== cid;
                 return (
@@ -2309,10 +2307,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
               })}
               {archived.map((c) => {
                 const cid = c.id;
-                const cRuns = runs.filter((r) => (r.conductorId || 'conductor') === cid);
-                const cRunning = cRuns.filter((r) => r.status === 'running').length;
-                const lastRunTs = cRuns.reduce((m, r) => Math.max(m, r.endedAt || r.startedAt || 0), 0);
-                const lastActive = Math.max(lastRunTs, c.updatedAt || 0, c.createdAt || 0);
+                const { cRuns, cRunning, lastRunTs, lastActive } = conductorStats(runs, c);
                 return (
                   <div
                     key={'archived:' + cid + ':' + String(c.archivedAt || '')}
@@ -2451,7 +2446,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
           {visibleRuns.map((r) => (
             <div key={r.id} className={'orch-run status-' + r.status}>
               <div className="orch-run-head">
-                <span className={'dot ' + (r.status === 'running' ? 'run' : r.status === 'error' ? 'err' : 'stop')} />
+                <span className={statusDotClass(r.status)} />
                 <span className="orch-run-title">{r.title}</span>
                 <span className="pill">{r.tool}</span>
                 <span className="muted">{STATUS_LABEL[r.status] || r.status} · {fmtElapsed(r)}</span>
