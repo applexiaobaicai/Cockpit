@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { failToast } from '../utils/toast';
 
 const api = () => window.devdeck;
 
@@ -33,7 +34,7 @@ export default function ScriptsPanel({ projectDir, reloadToken, toast }: Props) 
       const r = await api().project.scripts(projectDir);
       setGroups(Array.isArray(r?.groups) ? r.groups : []);
     } catch (e: any) {
-      toast('读取脚本失败：' + (e?.message || e), true);
+      failToast(toast, '读取脚本', e);
       setGroups([]);
     } finally {
       setLoading(false);
