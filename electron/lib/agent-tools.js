@@ -11,6 +11,8 @@ const { spawn } = require('child_process');
 
 const MAX_BASH_OUTPUT = 64 * 1024;
 const MAX_READ_LINES = 2000;
+// W8-M17：单文件「较大」提醒阈值（16MB，取自施工单原文）；只用于附加提醒文案，不做任何拦截
+const MAX_READ_BYTES = 16 * 1024 * 1024;
 const MAX_GLOB_FILES = 500;
 const MAX_GREP_MATCHES = 200;
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
@@ -337,6 +339,12 @@ function readFileTool(args, ctx) {
     totalLines,
     truncated,
     content: numbered + (truncated ? `\n…[仅显示 ${offset}-${offset + slice.length - 1} 行，共 ${totalLines} 行]` : ''),
+    // W8-M17：文件较大时只附加提醒文案（不改变成功路径、不拦截：ok/content 与旧行为完全一致）
+    ...(st.size > MAX_READ_BYTES
+      ? {
+          hint: `文件较大（${st.size} 字节，超过 ${MAX_READ_BYTES} 字节 / 16MB 提醒阈值）：本次仍按 offset/limit 正常读取，未做拦截；建议改用更小的 offset/limit 分段读取，或用 grep 工具定位后再读，避免占用过多上下文。`,
+        }
+      : {}),
   };
 }
 
