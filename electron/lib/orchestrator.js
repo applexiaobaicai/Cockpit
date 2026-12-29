@@ -3977,6 +3977,29 @@ class Orchestrator extends EventEmitter {
       .map((r) => this.publicRun(r, opts));
   }
 
+  // 轻量投影：只给轮询/统计方（usage-stats、token-throughput、总线 /cockpit/status）用。
+  // 不含 result / resultPreview / resultFile / logTail —— 即不触发 resultFileExists() 的 existsSync 与字符串切片。
+  listRunSummaries(conductorId, opts = {}) {
+    const want = conductorId ? String(conductorId) : '';
+    const all = [...this.runs.values()]
+      .filter((r) => !want || String(r.conductorId || 'conductor') === want)
+      .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    const limit = Number(opts && opts.limit);
+    const list = Number.isFinite(limit) && limit > 0 ? all.slice(0, Math.floor(limit)) : all;
+    return list.map((r) => ({
+      id: r.id,
+      title: r.title || '',
+      project: r.project || '',
+      tool: r.tool || '',
+      status: r.status || '',
+      conductorId: r.conductorId || 'conductor',
+      parentId: r.parentId || null,
+      startedAt: r.startedAt || 0,
+      endedAt: r.endedAt || null,
+      usage: r.usage || null,
+    }));
+  }
+
   runLog(id) {
     const run = this.runs.get(id);
     if (!run) return '';
