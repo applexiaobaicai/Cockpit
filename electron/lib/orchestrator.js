@@ -20,6 +20,7 @@ const { sqlQuote } = require('./sql');
 const { writeAtomic } = require('./atomic-write');
 const opencodeDb = require('./opencode-db');
 const sessionFavs = require('./session-favs');
+const { handleBusRequest } = require('./bus-routes');
 
 /**
  * 总控台 · 全局工作编排引擎
@@ -4269,95 +4270,27 @@ class Orchestrator extends EventEmitter {
     });
   }
 
+  // W12-1（M9 / 决策 1 = B）：总线路由表与统一鉴权中间件外迁到 ./bus-routes.js。
+  // 下面三个方法是路由表用到的薄端口：ownsRun 的归属判断语义、两处 full 参数解析点留在本文件（逐行等价搬出分支体）。
+  ownsRun(run, c) {
+    return !!run && String(run.conductorId || 'conductor') === c;
+  }
+
+  busListRuns(cid, url) {
+    // 默认精简版（result 为尾部预览）；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量
+    const full = isTruthyQuery(url.searchParams.get('full'));
+    return this.listRuns(cid, { full });
+  }
+
+  busRunResult(id, run, url) {
+    // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
+    const full = isTruthyQuery(url.searchParams.get('full'));
+    const publicRun = this.publicRun(run, { full });
+    return { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun };
+  }
+
   async onBusRequest(req, res) {
-    const url = new URL(req.url, 'http://127.0.0.1');
-    const send = (code, obj) => {
-      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(obj));
-    };
-    try {
-      // 总线隔离：所有 /cockpit/* 请求必须携带当前工作的隔离令牌，只能看到/操作本工作的数据
-      const token = String(url.searchParams.get('token') || req.headers['x-cockpit-token'] || '').trim();
-      const cid = this.resolveBusToken(token);
-      if (!cid || !this.conductors.has(cid)) {
-        return send(401, { ok: false, error: '缺少或无效的总线令牌：请使用当前工作提示/任务协议里带 token 的地址（各工作相互隔离）' });
-      }
-      const ownsRun = (run, c) => !!run && String(run.conductorId || 'conductor') === c;
-      if (req.method === 'GET' && url.pathname === '/cockpit/status') {
-        return send(200, { ok: true, tools: await this.detectTools(), targets: this.targets(), conductorId: cid, runs: this.listRuns(cid) });
-      }
-      if (req.method === 'GET' && url.pathname === '/cockpit/targets') {
-        return send(200, { ok: true, targets: this.targets() });
-      }
-      if (req.method === 'GET' && url.pathname === '/cockpit/runs') {
-        // 默认精简版（result 为尾部预览）；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量
-        const full = isTruthyQuery(url.searchParams.get('full'));
-        return send(200, { ok: true, runs: this.listRuns(cid, { full }), conductorId: cid });
-      }
-      if (req.method === 'GET' && url.pathname === '/cockpit/run') {
-        const id = url.searchParams.get('id') || '';
-        const run = this.runs.get(id);
-        if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
-        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他工作，已隔离' });
-        // 默认精简版；?full=1 或 ?full=true（大小写不敏感）时从 logs/<runId>.result.txt 读回全量 result
-        const full = isTruthyQuery(url.searchParams.get('full'));
-        const publicRun = this.publicRun(run, { full });
-        return send(200, { ok: true, id, log: this.runLog(id), usage: publicRun.usage, run: publicRun });
-      }
-      // POST /cockpit/abort：默认级联整棵子树（仅当显式传 {"cascade": false} 才只中止该单个 run）；
-      // 注意与工作工具 abort_run 的默认相反（abort_run 默认单 run，需 cascade:true 才级联）。
-      if (req.method === 'POST' && url.pathname === '/cockpit/abort') {
-        const body = await this.readBody(req);
-        const id = String(body.id || body.runId || '').trim();
-        if (!id) return send(400, { ok: false, error: '缺少 id（运行 id）' });
-        const run = this.runs.get(id);
-        if (!run) return send(404, { ok: false, error: '运行不存在：' + id });
-        if (!ownsRun(run, cid)) return send(403, { ok: false, error: '该运行属于其他工作，已隔离' });
-        const r =
-          body.cascade === false
-            ? { ok: await this.abortRun(id, { reason: '总线中止' }) }
-            : await this.abortRunTree(id, { conductorId: cid, reason: '总线中止' });
-        return send(r && r.ok !== false ? 200 : 400, r);
-      }
-      if (req.method === 'POST' && url.pathname === '/cockpit/dispatch') {
-        const body = await this.readBody(req);
-        if (body.conductorId && String(body.conductorId).trim() !== cid) {
-          return send(403, { ok: false, error: '不能向其他工作派发任务（已隔离）' });
-        }
-        const pid = String(body.parentId || body.parentRunId || '').trim();
-        if (pid) {
-          const parent = this.runs.get(pid);
-          if (!parent) return send(404, { ok: false, error: '父任务不存在：' + pid });
-          if (!ownsRun(parent, cid)) return send(403, { ok: false, error: '父任务属于其他工作，已隔离' });
-        }
-        const run = await this.dispatch({ ...body, conductorId: cid });
-        return send(200, { ok: true, id: run.id, run });
-      }
-      if (req.method === 'POST' && url.pathname === '/cockpit/ingest') {
-        const body = await this.readBody(req);
-        return send(200, { ok: true, task: await this.ingestTask(body.input) });
-      }
-      if (req.method === 'POST' && url.pathname === '/cockpit/show-image') {
-        const body = await this.readBody(req);
-        const r = this.showImage(body, this.conductors.get(cid));
-        return send(r.ok ? 200 : 400, r);
-      }
-      if (req.method === 'POST' && url.pathname === '/cockpit/callback') {
-        const body = await this.readBody(req);
-        const fromId = String(body.from || body.fromId || '').trim();
-        if (!fromId) return send(400, { ok: false, error: '缺少 from（来源任务id）' });
-        const fromRun = this.runs.get(fromId);
-        if (!fromRun) return send(404, { ok: false, error: '来源任务不存在：' + fromId });
-        if (!ownsRun(fromRun, cid)) return send(403, { ok: false, error: '来源任务属于其他工作，已隔离' });
-        const text = String(body.summary || body.text || body.message || '').trim();
-        if (!text) return send(400, { ok: false, error: '缺少 summary（回调内容）' });
-        const r = await this.routeCallback(fromRun, body.target || body.to || 'parent', text, { kind: body.kind || 'manual', conductorId: cid });
-        return send(r.ok ? 200 : 400, r);
-      }
-      send(404, { ok: false, error: 'not found' });
-    } catch (e) {
-      send(500, { ok: false, error: String(e.message || e) });
-    }
+    return handleBusRequest(this, req, res, { readBody: (r) => this.readBody(r) });
   }
 
   shutdown() {
