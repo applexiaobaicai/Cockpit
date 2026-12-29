@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import RichMarkdown, { ChatImage } from './RichMarkdown';
 import { Modal } from './Modal';
 import SessionPicker, { type ResumeItem } from './SessionPicker';
@@ -1745,6 +1745,34 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   const myRuns = runs.filter((r) => (r.conductorId || 'conductor') === (activeCid || 'conductor'));
   const running = myRuns.filter((r) => r.status === 'running');
   const usageRuns = myRuns.filter((r) => r.usage);
+  // 一次建父子索引 → 每个 run 的「运行中子孙数」，供看板直接查表（替代每行 3 次 BFS）
+  const runningKidsMap = useMemo(() => {
+    const byId = new Map(myRuns.map((r) => [r.id, r] as [string, Run]));
+    const childrenOf = new Map<string, string[]>();
+    for (const r of myRuns) {
+      if (!r.parentId) continue;
+      const p = String(r.parentId);
+      const arr = childrenOf.get(p);
+      if (arr) arr.push(r.id);
+      else childrenOf.set(p, [r.id]);
+    }
+    const map = new Map<string, number>();
+    const count = (id: string, depth: number): number => {
+      const hit = map.get(id);
+      if (hit !== undefined) return hit;
+      if (depth >= 32) return 0;
+      let n = 0;
+      for (const cid of childrenOf.get(id) || []) {
+        const child = byId.get(cid);
+        if (child && child.status === 'running') n += 1;
+        n += count(cid, depth + 1);
+      }
+      map.set(id, n);
+      return n;
+    };
+    for (const r of myRuns) count(r.id, 0);
+    return map;
+  }, [myRuns]);
   const aggUsage = (() => {
     if (!usageRuns.length) return null;
     let input = 0;
@@ -2432,11 +2460,11 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
                 {r.status === 'running' && (
                   <button
                     className="btn small danger"
-                    title={`中止该任务及其全部子孙任务（子孙中运行中 ${runningKidsOf(r.id, myRuns)} 个；已完成的不受影响）`}
+                    title={`中止该任务及其全部子孙任务（子孙中运行中 ${runningKidsMap.get(r.id) || 0} 个；已完成的不受影响）`}
                     onClick={() => abortTree(r)}
                   >
                     中止整棵树
-                    {runningKidsOf(r.id, myRuns) > 0 ? ` (+${runningKidsOf(r.id, myRuns)})` : ''}
+                    {(runningKidsMap.get(r.id) || 0) > 0 ? ` (+${runningKidsMap.get(r.id) || 0})` : ''}
                   </button>
                 )}
                 {r.sessionId && (
