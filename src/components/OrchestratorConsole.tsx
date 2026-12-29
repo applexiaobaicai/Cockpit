@@ -1743,6 +1743,10 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
   };
 
   const myRuns = runs.filter((r) => (r.conductorId || 'conductor') === (activeCid || 'conductor'));
+  // 看板默认只渲染最近 50 条（runs 由主进程按 startedAt 倒序给出），避免长列表一次渲染几百个卡片
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const RUNS_PAGE_SIZE = 50;
+  const visibleRuns = showAllRuns ? myRuns : myRuns.slice(0, RUNS_PAGE_SIZE);
   const running = myRuns.filter((r) => r.status === 'running');
   const usageRuns = myRuns.filter((r) => r.usage);
   // 一次建父子索引 → 每个 run 的「运行中子孙数」，供看板直接查表（替代每行 3 次 BFS）
@@ -2444,7 +2448,7 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
             </div>
           )}
           {myRuns.length === 0 && <div className="muted">暂无任务。工作派发后会显示在这里。</div>}
-          {myRuns.map((r) => (
+          {visibleRuns.map((r) => (
             <div key={r.id} className={'orch-run status-' + r.status}>
               <div className="orch-run-head">
                 <span className={'dot ' + (r.status === 'running' ? 'run' : r.status === 'error' ? 'err' : 'stop')} />
@@ -2525,6 +2529,16 @@ export default function OrchestratorConsole({ toast, selected }: Props) {
               )}
             </div>
           ))}
+          {myRuns.length > RUNS_PAGE_SIZE && (
+            <div style={{ marginTop: 8 }}>
+              <span className="muted">
+                共 {myRuns.length} 条，已显示{showAllRuns ? '全部' : `前 ${RUNS_PAGE_SIZE} 条`}
+              </span>{' '}
+              <button className="btn small" onClick={() => setShowAllRuns((v) => !v)}>
+                {showAllRuns ? '收起' : `显示全部（${myRuns.length} 条）`}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="card">
