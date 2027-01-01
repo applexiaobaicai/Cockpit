@@ -17,6 +17,14 @@ const { writeAtomic } = require('./atomic-write');
 const FILE_NAME = 'task-types.json';
 const SAMPLE_LIMIT = 120;
 
+// 进程级读缓存：文件绝对路径 -> { mtimeMs, size, data }（mtime+size 均相同才命中）
+const readCache = new Map();
+
+// 返回深拷贝，避免调用方改写缓存副本
+function cloneData(data) {
+  return JSON.parse(JSON.stringify(data));
+}
+
 function emptyData() {
   return { schema: 1, types: {}, seen: {} };
 }
@@ -28,20 +36,47 @@ function taskTypesFile(conductorDir) {
 }
 
 // 缺失 / JSON 损坏 / 结构不合法 → { ok:false, data:<空结构> }，绝不抛
+// 进程内 mtime+size 缓存（命中直接返回缓存深拷贝，避免调用方改坏缓存）；stat 失败/内容非法一律回退原语义
 function readTaskTypes(conductorDir) {
   const file = taskTypesFile(conductorDir);
   if (!file) return { ok: false, data: emptyData() };
+  const key = path.resolve(file);
+  let stat = null;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    readCache.delete(key); // 文件不存在/stat 失败 → 清掉旧缓存，行为与无缓存一致
+    return { ok: false, data: emptyData() };
+  }
+  try {
+    const hit = readCache.get(key);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+      return { ok: true, data: cloneData(hit.data) };
+    }
+  } catch { /* 缓存比对异常 → 走重新读盘 */ }
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, data: emptyData() };
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      readCache.delete(key);
+      return { ok: false, data: emptyData() };
+    }
     if (!data.types || typeof data.types !== 'object' || Array.isArray(data.types)) {
+      readCache.delete(key);
       return { ok: false, data: emptyData() };
     }
     const seen = data.seen && typeof data.seen === 'object' && !Array.isArray(data.seen) ? data.seen : {};
-    return { ok: true, data: { schema: Number(data.schema) || 1, types: data.types, seen } };
+    const normalized = { schema: Number(data.schema) || 1, types: data.types, seen };
+    readCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, data: normalized });
+    return { ok: true, data: cloneData(normalized) };
   } catch {
+    readCache.delete(key); // 内容非法（如非法 JSON）→ 不留脏缓存
     return { ok: false, data: emptyData() };
   }
+}
+
+// 仅供自测使用：清空进程级读缓存（下划线前缀表明内部用途，不改动既有导出语义）
+function _resetTaskTypesCache() {
+  readCache.clear();
 }
 
 // 写盘失败（含目录不可写）→ 返回 false，不抛
@@ -86,4 +121,4 @@ function recordUnmatched({ conductorDir, text, sample, now } = {}) {
   return { added: !prev, count, wrote };
 }
 
-module.exports = { taskTypesFile, readTaskTypes, writeTaskTypes, recordUnmatched };
+module.exports = { taskTypesFile, readTaskTypes, writeTaskTypes, recordUnmatched, _resetTaskTypesCache };

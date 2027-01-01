@@ -34,6 +34,7 @@
 const fs = require('fs');
 const path = require('path');
 const library = require('./library');
+const taskTypes = require('./task-types');
 
 const SCHEMA = 2;          // 碎片 schema（保持 2，旧碎片兼容）
 const INDEX_SCHEMA = 3;    // index.json schema（#8：2→3）
@@ -412,6 +413,10 @@ class MemoryStore {
     this.flushErrors = 0;         // 写回失败次数
     this._loaded = false;         // 已加载短路标记：为 true 后 init()/load() 默认不再全量读盘（需重读传 { force: true }）
     this.loadCount = 0;           // 完整 load() 次数（观测：确认跳过重复读盘；memoryDebug 观测的是本进程内存态）
+    // 落点 #6：byType 依赖登记表（task-types.json）。记录 rebuildIndex 时的登记表签名（`mtimeMs:size`，读不到则 null），
+    // queryIndex 走索引前比对，签名变化则重建，避免登记表事后变更导致 byType/queryIndex({type}) 返回陈旧结果。
+    this._byTypeRegistrySig = null;
+    this._rebuilding = false;     // re-entrancy 保护：rebuildIndex 内部会调 taskTypesOf → 读登记表
   }
 
   // ---- 生命周期 ----
@@ -498,7 +503,40 @@ class MemoryStore {
     this.index = idx;
     this.persistIndex();
     this.revision += 1; // 索引重建视图变化 → 推进修订号，上层缓存失效
+    this._byTypeRegistrySig = this._registrySig();
     return this.index;
+  }
+
+  /** 登记表签名（`mtimeMs:size`）；文件缺失/stat 失败 → null（表示「无登记表」这一稳定态） */
+  _registrySig() {
+    try {
+      const file = taskTypes.taskTypesFile(this.conductorDir);
+      if (!file) return null;
+      const st = fs.statSync(file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /** byType 新鲜度检查：登记表签名变化则重建索引；相同立即返回。re-entrancy 保护期内直接跳过（rebuildIndex 内会读登记表） */
+  _ensureByTypeFresh() {
+    if (this._rebuilding) return;
+    let sig = null;
+    try {
+      sig = this._registrySig();
+    } catch {
+      return; // 签名读取失败 → 不重建，按现有结果返回
+    }
+    if (sig === this._byTypeRegistrySig) return;
+    this._rebuilding = true;
+    try {
+      this.rebuildIndex();
+    } catch {
+      /* 重建失败 → 保留现有索引，不抛错 */
+    } finally {
+      this._rebuilding = false;
+    }
   }
 
   persistIndex() {
@@ -835,6 +873,8 @@ class MemoryStore {
     const limit = Math.max(1, Math.min(200, Math.floor(N(o.limit, 20))));
     try {
       let by = 'index';
+      // 落点 #6：byType 依赖登记表，走索引前先确认登记表未变更（签名变了才重建，不变则零开销）
+      this._ensureByTypeFresh();
       let idx = this.index;
       if (!isValidIndex(idx) || (typeof this._indexMatchesFragments === 'function' && !this._indexMatchesFragments(idx))) {
         by = 'scan';
