@@ -35,7 +35,7 @@ const usageFormat = require('./usage').USAGE_LOG_FORMAT;
  *   runs(conductorId?),      // 运行记录（含 usage）
  *   usageSummary(conductorId?), // 用量汇总
  *   orchestratorRoot(),     // 编排器数据根（宿主唯一真值，勿硬编码 ~/.cockpit/orchestrator）
- *   memoryConstants(),      // 记忆口径常量 { budgetChars, maxActivations, hitLevelThresholds }
+ *   memoryConstants(),      // 记忆口径常量 { budgetChars, maxActivations, hitLevelThresholds, maxLevel }
  *   usageFormat             // 运行日志 [usage] 行格式 { tag, outputField }
  * }
  */
@@ -258,6 +258,7 @@ class PluginManager {
         budgetChars: memoryStore.DEFAULT_OPTS.budgetChars,
         maxActivations: memoryStore.DEFAULT_OPTS.maxActivations,
         hitLevelThresholds: memoryStore.DEFAULT_OPTS.hitLevelThresholds.slice(),
+        maxLevel: memoryStore.DEFAULT_OPTS.maxLevel,
       }),
       // 运行日志 [usage] 行格式（唯一真值：electron/lib/usage.js USAGE_LOG_FORMAT）
       usageFormat: { ...usageFormat },

@@ -27,6 +27,7 @@ const path = require('path');
 let ACTIVATION_BUDGET_CHARS = 6000;
 let MAX_ACTIVATED_FRAGMENTS = 3;
 let HIT_LEVEL_THRESHOLDS = [2, 5, 10]; // memory-store.js:56 hitLevelThresholds
+let MAX_LEVEL = 5; // memory-store.js DEFAULT_OPTS.maxLevel（等级封顶，流程图文案由它派生）
 
 const MAX_HITS_BYTES = 16 * 1024 * 1024; // 单份 hits.jsonl 读取上限（超出只读尾部并标 truncated）
 const MAX_MSG_BYTES = 640 * 1024 * 1024; // messages.json 扫描上限（超出直接跳过并说明）
@@ -880,7 +881,7 @@ function flowSpec() {
     { id: 'retrieve', label: '检索 Top-K', detail: 'cueScore = match × p × recency × link 加成', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'retrieveCues(cues, options) {', hint: 'retrieveCues' }] },
     { id: 'screen', label: '相关性甄别', detail: 'match 阈值过滤 + 排除已激活 + 截到 maxActivations=3', evidence: [{ file: 'electron/lib/memory-integration.js', symbol: 'const screened = hits', hint: 'screened' }] },
     { id: 'activate', label: '激活（命中）', detail: 'hitCount++ / lastHitAt / 同轮去重 / dormant→active 复活', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'activate(ids, options) {', hint: 'activate(' }, { file: 'electron/lib/memory-store.js', symbol: 'frag.stats.hitCount = num(frag.stats.hitCount, 0) + 1;', hint: 'hitCount' }, { file: 'electron/lib/memory-store.js', symbol: "if (frag.stats.status === 'dormant' || frag.stats.status === 'archived') frag.stats.status = 'active';", hint: "'active'" }] },
-    { id: 'upgrade', label: '等级升级 L1→L5', detail: '命中/强调阈值触发，weight 随等级放大', evidence: [{ file: 'electron/lib/memory-store.js', symbol: '_recomputeLevel(frag, now) {', hint: '_recomputeLevel' }, { file: 'electron/lib/memory-store.js', symbol: 'hitLevelThresholds: [2, 5, 10], // 命中升级阈值', hint: 'hitLevelThresholds' }] },
+    { id: 'upgrade', label: '等级升级 L1→L' + String(MAX_LEVEL), detail: '命中/强调阈值触发，weight 随等级放大', evidence: [{ file: 'electron/lib/memory-store.js', symbol: '_recomputeLevel(frag, now) {', hint: '_recomputeLevel' }, { file: 'electron/lib/memory-store.js', symbol: 'hitLevelThresholds: [2, 5, 10], // 命中升级阈值', hint: 'hitLevelThresholds' }] },
     { id: 'link', label: '共现 links', detail: '同轮多碎片互相加权（上限 1.0）', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'linkFragments(fromId, toId, relation, weight) {', hint: 'linkFragments' }] },
     { id: 'audit', label: 'hits.jsonl 审计', detail: '每行一条 JSON：retrieve / activate / emphasis', evidence: [{ file: 'electron/lib/memory-store.js', symbol: '_appendHit(event) {', hint: '_appendHit' }, { file: 'electron/lib/memory-store.js', symbol: "this._appendHit({ type: 'activate', fragmentId: frag.id, taskId: frag.taskId, cue: o.cue != null ? o.cue : (item.meta.cue", hint: "'activate'" }] },
     { id: 'block', label: '激活块拼装', detail: '≤6000 字符 · ≤3 碎片 · ≤12 条 fact', evidence: [{ file: 'electron/lib/memory-store.js', symbol: 'buildActivationBlock(activated, options) {', hint: 'buildActivationBlock' }, { file: 'electron/lib/memory-store.js', symbol: 'budgetChars: 6000,     // 激活块预算', hint: 'budgetChars' }] },
@@ -1247,6 +1248,7 @@ module.exports.activate = function activate(ctx) {
   if (mc.budgetChars != null && Number.isFinite(Number(mc.budgetChars))) ACTIVATION_BUDGET_CHARS = Number(mc.budgetChars);
   if (mc.maxActivations != null && Number.isFinite(Number(mc.maxActivations))) MAX_ACTIVATED_FRAGMENTS = Number(mc.maxActivations);
   if (Array.isArray(mc.hitLevelThresholds)) HIT_LEVEL_THRESHOLDS = mc.hitLevelThresholds.slice();
+  if (mc.maxLevel != null && Number.isFinite(Number(mc.maxLevel))) MAX_LEVEL = Number(mc.maxLevel);
 
   ctx.log('memory-path 插件已加载（只读）');
 

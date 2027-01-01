@@ -8,6 +8,7 @@
  *   <conductorDir>/memory/fragments/frag_<runId>.json   任务记忆碎片（schema:2）
  *   <conductorDir>/memory/hits.jsonl          检索/激活/强调 审计（每行一条 JSON）
  *   <conductorDir>/memory.json                长期记忆（T2 负责读写；本模块 consolidate() 只做纯融合计算，不写该文件）
+ *   <conductorDir>/library/                   记忆图书馆（落点 #7：hitCount>10 晋升，见 electron/lib/library.js）
  * 所有写入均为原子写（写 *.tmp 再 fs.renameSync）；单文件损坏跳过并计数，不抛异常。
  *
  * 导出清单：
@@ -32,6 +33,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const library = require('./library');
 
 const SCHEMA = 2;          // 碎片 schema（保持 2，旧碎片兼容）
 const INDEX_SCHEMA = 3;    // index.json schema（#8：2→3）
@@ -1006,7 +1008,30 @@ class MemoryStore {
     }
     // M5c-1：出现升级/复活时把积压的普通 hit 计数一并合并落盘（文档 §6「升级/回调命中立即落盘」）
     if (structural) this.flush();
+    // 落点 #7：hitCount > 10 且未 promoted → 晋升 library 节点（独立门控，与上面等级升级并行）
+    this._promoteToLibrary(touched, now, turnId);
     return out;
+  }
+
+  /**
+   * 落点 #7：晋升判定（hitCount > 10 且未 promoted）。
+   * 只处理本轮真实计数的碎片（touched，不含同轮 deduped），因此同轮重复 activate 不会产生晋升；
+   * 不改等级相关常量与逻辑（maxLevel 仍为 5），只置 promoted 标记并写 <conductorDir>/library/。
+   * 所有写盘失败已被 library.js 捕获，这里再兜一层 try，绝不打断 activate() 主流程与返回值。
+   */
+  _promoteToLibrary(frags, now, turnId) {
+    const list = Array.isArray(frags) ? frags : [];
+    for (const frag of list) {
+      try {
+        const res = library.promoteFragment(this.conductorDir, this.conductorId, frag, { now, turnId });
+        if (!res || !res.promoted) continue;
+        frag.promoted = true;
+        frag.promotedAt = num(now, Date.now());
+        frag.libraryNodeId = res.nodeId;
+        this._persistFragment(frag);
+        if (res.hitAppended) this.hitsLines += 1; // 与 library.js 写入的 promote 审计行保持计数一致
+      } catch { /* 晋升失败不阻塞激活 */ }
+    }
   }
 
   /**
