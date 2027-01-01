@@ -12,7 +12,7 @@ const lib = require(path.join(ROOT, 'electron/lib/skills.js'));
 
 const { ok, eq, summary } = require('./_harness');
 
-// 7 条对所有任务全量注入的核心铁律 + 1 条受限的 design-patterns
+// 8 条对所有任务全量注入的核心铁律 + 1 条受限的 design-patterns
 const ALWAYS_SKILLS = [
   'language-law',
   'environment-path-law',
@@ -21,16 +21,17 @@ const ALWAYS_SKILLS = [
   'rich-output-format',
   'user-attachments',
   'session-id-handling',
+  'concise-answer-law',
 ];
 const DESIGN_HEADING = '### skill: 设计模式铁律 (design-patterns)';
 
-// ---------- 0. 仓库真实 skill 数据：design-patterns 带 appliesTo，其余 7 条为 all ----------
+// ---------- 0. 仓库真实 skill 数据：design-patterns/no-unrelated-code-edits 带 appliesTo，其余 8 条为 all ----------
 const real = lib.createSkills({ coreDir: SKILLS_DIR });
 const listed = real.list();
 const byId = new Map(listed.core.map((s) => [s.id, s]));
-ok('仓库 skills 解析出 9 条核心 skill', listed.core.length === 9, `got=${listed.core.length} warn=${listed.warn.join(';')}`);
+ok('仓库 skills 解析出 10 条核心 skill', listed.core.length === 10, `got=${listed.core.length} warn=${listed.warn.join(';')}`);
 ok('design-patterns appliesTo === code,design', byId.get('design-patterns') && byId.get('design-patterns').appliesTo === 'code,design', String(byId.get('design-patterns') && byId.get('design-patterns').appliesTo));
-ok('其余 7 条 appliesTo 均为 all', ALWAYS_SKILLS.every((id) => byId.get(id) && byId.get(id).appliesTo === 'all'));
+ok('其余 8 条 appliesTo 均为 all', ALWAYS_SKILLS.every((id) => byId.get(id) && byId.get(id).appliesTo === 'all'));
 ok('no-unrelated-code-edits 存在且 appliesTo === code', byId.has('no-unrelated-code-edits') && byId.get('no-unrelated-code-edits').appliesTo === 'code', String(byId.get('no-unrelated-code-edits') && byId.get('no-unrelated-code-edits').appliesTo));
 
 function prompt(opts) {
@@ -67,10 +68,10 @@ const pUnsure = prompt({ forSubagent: true, taskContext: unsureCtx });
 
 ok('编程任务 → 注入 design-patterns 标题段', pCode.includes(DESIGN_HEADING));
 ok('编程任务 → design-patterns 正文在', pCode.includes('设计模式铁律') && pCode.includes('硬规则 1'));
-ok('编程任务 → 其余 7 条仍在', hasAll7(pCode));
+ok('编程任务 → 其余 8 条仍在', hasAll7(pCode));
 ok('文档/只读任务 → 不含 design-patterns 段', !pDoc.includes(DESIGN_HEADING) && !pDoc.includes('(design-patterns)'), 'len=' + pDoc.length);
 ok('文档/只读任务 → 不含 design-patterns 精确串与设计模式铁律', !pDoc.includes('design-patterns') && !pDoc.includes('设计模式铁律'));
-ok('文档/只读任务 → 其余 7 条仍在', hasAll7(pDoc));
+ok('文档/只读任务 → 其余 8 条仍在', hasAll7(pDoc));
 ok('不确定任务 → 默认仍注入 design-patterns', pUnsure.includes(DESIGN_HEADING));
 
 const pExplicitPos = prompt({ forSubagent: true, taskContext: { title: '【任务类型：编程】日常事项整理', prompt: '只读盘点并输出报告' } });
