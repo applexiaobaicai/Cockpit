@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const taskTypes = require('./task-types');
 
 /**
  * Skills 机制
@@ -399,7 +400,7 @@ function readSkillsDir(dir, scope, out, warn) {
   }
 }
 
-// ===== 任务类型分类器（纯函数、无 IO） =====
+// ===== 任务类型分类器（纯函数，除登记表落盘副作用外无 IO） =====
 // appliesTo 语义：'all'（默认，所有任务注入）或逗号分隔类型集合（如 'code,design'）；
 // 类型：code=编程/实现类任务，design=设计/架构类任务。
 // 判定顺序（固定）：
@@ -485,10 +486,47 @@ function stripNegatedActions(text) {
   );
 }
 
-// 返回 { types: ['code'|'design'...], reason: 'explicit'|'positive'|'negative'|'default-uncertain', uncertain? }
+// 落点 #6：工作级任务类型登记表（<conductorDir>/task-types.json）优先命中。
+// 语义安全（选项 b）：只接受 code/design/all/none 子集，出现任何其它登记类型（如 ops）→ 整体回退内置规则，
+// 保证登记出来的字符串绝不流入 skillMatchesTask 改变既有 appliesTo 语义。
+const REGISTRY_TYPES = new Set(['code', 'design', 'all', 'none']);
+
+function registryTypes(conductorDir, raw) {
+  const dir = String(conductorDir || '').trim();
+  if (!dir) return null;
+  const read = taskTypes.readTaskTypes(dir);
+  if (!read.ok) return null;
+  const table = read.data.types;
+  if (!table || typeof table !== 'object') return null;
+  const lower = String(raw || '').toLowerCase();
+  const matched = [];
+  for (const [type, entry] of Object.entries(table)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const words = []
+      .concat(Array.isArray(entry.zh) ? entry.zh : [], Array.isArray(entry.en) ? entry.en : [])
+      .map((w) => String(w).trim().toLowerCase())
+      .filter(Boolean);
+    if (!words.length) continue;
+    if (words.some((w) => lower.includes(w))) matched.push(String(type));
+  }
+  if (!matched.length) return null; // 无命中 → 与无登记表等价
+  if (matched.some((t) => !REGISTRY_TYPES.has(t))) return null; // 子集外 → 回退内置规则
+  const types = [];
+  for (const t of matched) {
+    if (t === 'none') continue;
+    if (t === 'all') {
+      for (const x of ['code', 'design']) if (!types.includes(x)) types.push(x);
+    } else if (!types.includes(t)) types.push(t);
+  }
+  return { types, reason: 'registry' };
+}
+
+// 返回 { types: ['code'|'design'...], reason: 'explicit'|'positive'|'negative'|'registry'|'default-uncertain', uncertain? }
 function classifyTaskType(taskContext) {
   const c = taskContext && typeof taskContext === 'object' ? taskContext : {};
   const raw = (String(c.title || '') + '\n' + String(c.prompt || '')).slice(0, TASK_TEXT_LIMIT);
+  const registered = registryTypes(c.conductorDir, raw);
+  if (registered) return registered;
   const explicit = explicitTaskTypes(raw);
   if (explicit) return { types: explicit, reason: 'explicit' };
   const rawPos = stripNegatedActions(raw);
@@ -497,7 +535,20 @@ function classifyTaskType(taskContext) {
   if (TASK_POSITIVE_DESIGN.some((re) => re.test(rawPos))) pos.push('design');
   if (pos.length) return { types: pos, reason: 'positive' };
   if (TASK_NEGATIVE.some((re) => re.test(raw))) return { types: [], reason: 'negative' };
-  return { types: ['code', 'design'], reason: 'default-uncertain', uncertain: true };
+  const uncertain = { types: ['code', 'design'], reason: 'default-uncertain', uncertain: true };
+  // 落点 #6：唯一回退终点登记未匹配任务（fire-and-forget：忽略返回值、吞咽一切异常，
+  // 绝不改变上面的返回结构；conductorDir 为空 → 直接跳过，不建目录、不写文件）
+  try {
+    if (c.conductorDir) {
+      taskTypes.recordUnmatched({
+        conductorDir: c.conductorDir,
+        text: raw,
+      });
+    }
+  } catch {
+    /* 写盘失败（目录不可写/磁盘异常）→ 静默忽略，不影响分类结果 */
+  }
+  return uncertain;
 }
 
 // 按 applyTo 判断该 skill 是否应注入给此任务（纯函数）

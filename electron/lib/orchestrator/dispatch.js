@@ -396,8 +396,9 @@ async function dispatch({ project, tool, prompt, title, source, sessionId, paren
     const taskKeywords = memoryStore.extractKeywords(`${run.title}\n${run.prompt}`, []);
     coreSkills = skills.renderForPrompt(cid, {
       forSubagent: true,
-      // 任务分类上下文：让 appliesTo 受限的 skill（design-patterns）只在编程/设计任务注入
-      taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool, keywords: taskKeywords },
+      // 任务分类上下文：让 appliesTo 受限的 skill（design-patterns）只在编程/设计任务注入；
+      // conductorDir（落点 #6）：让 classifyTaskType 优先读本工作的 task-types.json 登记表
+      taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool, keywords: taskKeywords, conductorDir: this.conductorDir(cid) },
     });
   } catch {
     coreSkills = '';
