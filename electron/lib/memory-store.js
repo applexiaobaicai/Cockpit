@@ -1258,6 +1258,7 @@ module.exports = {
   cueMatchScore,
   errorSignature,
   extractEntities,
+  extractKeywords,
   SCHEMA,
   INDEX_SCHEMA,
   LEVEL_FACTORS,

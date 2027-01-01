@@ -510,6 +510,24 @@ function skillMatchesTask(appliesTo, taskContext) {
   return cls.types.some((t) => set.has(t));
 }
 
+// 技能包打分（落点 #5 P2-b，纯函数）：priority（排序权重，缺省 0）+ triggers 在任务文本/keywords 中的命中条数。
+// 结果只用于 renderForPrompt 的 Top-K 选包排序；全 0 分时由既有 cmpSkill 兜底 → 既有 10 个 SKILL.md 注入顺序不变。
+// taskContext.keywords 由调用方复用 memory-store 的关键词抽取（dispatch.js 调用点）。
+function scoreSkill(skill, taskContext) {
+  const s = skill && typeof skill === 'object' ? skill : {};
+  const prio = Number(s.priority);
+  const score = Number.isFinite(prio) && prio > 0 ? prio : 0;
+  const triggers = Array.isArray(s.triggers) ? s.triggers.map((t) => String(t).trim().toLowerCase()).filter(Boolean) : [];
+  if (!triggers.length) return score;
+  const c = taskContext && typeof taskContext === 'object' ? taskContext : {};
+  const kw = Array.isArray(c.keywords) ? c.keywords.map((x) => String(x)) : [];
+  const text = [String(c.title || ''), String(c.prompt || ''), kw.join(' ')].join('\n').toLowerCase();
+  if (!text.trim()) return score;
+  let hits = 0;
+  for (const t of new Set(triggers)) if (text.includes(t)) hits += 1;
+  return score + hits;
+}
+
 function createSkills(options = {}) {
   const coreRoot = options.coreDir || '';
   const resolver =
@@ -722,6 +740,17 @@ function createSkills(options = {}) {
       items = items.filter((s) => skillMatchesTask(s.appliesTo, opts.taskContext));
     }
     if (!items.length) return '';
+    // 选包排序（落点 #5 P2-b）：按 scoreSkill 降序挑包，同分退回既有 cmpSkill；
+    // 全 0 分（既有 10 个 SKILL.md 无 triggers/priority）→ 结果与 cmpSkill 原序逐条一致。
+    // Top-K：仅在显式传 opts.topK（正整数）时截断，缺省不截断（既有注入行为不变）。
+    const scored = items.map((s) => ({
+      s,
+      score: scoreSkill(s, opts.taskContext),
+    }));
+    scored.sort((a, b) => b.score - a.score || cmpSkill(a.s, b.s));
+    const topK = Number(opts.topK);
+    const picked = Number.isFinite(topK) && topK > 0 ? scored.slice(0, Math.floor(topK)) : scored;
+    items = picked.map((x) => x.s);
     const parts = [];
     let total = 0;
     let omitted = 0;
@@ -782,6 +811,8 @@ module.exports = {
   classifyTaskType,
   skillMatchesTask,
   normalizeAppliesTo,
+  // 技能包选包打分（落点 #5 P2-b；纯函数）
+  scoreSkill,
   // frontmatter 元数据行改写（落点 #4 复用；只改 EXT_KEYS 白名单行，正文零改动）
   EXT_KEYS,
   splitFrontmatter,

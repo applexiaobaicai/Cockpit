@@ -6,6 +6,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const agentRegistry = require('../agent-registry');
 const skills = require('../skills');
+const memoryStore = require('../memory-store');
 
 const MAX_TAIL = 8000;
 const MAX_TASK_DEPTH = 6;
@@ -390,10 +391,13 @@ async function dispatch({ project, tool, prompt, title, source, sessionId, paren
   };
   let coreSkills = '';
   try {
+    // 选包关键词（落点 #5 P2-b）：复用 memory-store 的关键词抽取（与建碎片同一函数，不另造实现），
+    // 供 skills.renderForPrompt 的 scoreSkill 按 SKILL.md triggers 排序用
+    const taskKeywords = memoryStore.extractKeywords(`${run.title}\n${run.prompt}`, []);
     coreSkills = skills.renderForPrompt(cid, {
       forSubagent: true,
       // 任务分类上下文：让 appliesTo 受限的 skill（design-patterns）只在编程/设计任务注入
-      taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool },
+      taskContext: { title: run.title, prompt: run.prompt, project: run.project, tool: run.requestedTool || run.tool, keywords: taskKeywords },
     });
   } catch {
     coreSkills = '';
