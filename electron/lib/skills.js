@@ -17,6 +17,7 @@ const path = require('path');
  * order: 100
  * tags: [a, b]
  * appliesTo: all          # 可选：适用范围（省略/all=全部任务；或逗号分隔 code,design）
+ * version/source/priority/appliesToTask/triggers/promotedFrom  # 可选扩展字段，缺省不写出（见 EXT_KEYS）
  * ---
  * 正文（注入给模型的内容）
  *
@@ -127,13 +128,13 @@ function parseSkill(raw, dirId) {
     }
     const key = m[1].toLowerCase();
     const val = m[2].trim();
-    if (key === 'tags' && !val) {
-      fields.tags = [];
-      listKey = 'tags';
+    if ((key === 'tags' || key === 'triggers') && !val) {
+      fields[key] = [];
+      listKey = key;
       continue;
     }
-    if (key === 'tags') {
-      fields.tags = parseTagsVal(val);
+    if (key === 'tags' || key === 'triggers') {
+      fields[key] = parseTagsVal(val);
       listKey = null;
       continue;
     }
@@ -162,8 +163,20 @@ function parseSkill(raw, dirId) {
   else if (fields.tags !== undefined) tags = parseTagsVal(fields.tags);
   // appliesTo（可选）：适用范围，'all'（默认）或逗号分隔类型集合（如 code,design）
   const appliesTo = normalizeAppliesTo(fields.appliesto);
+  // 扩展字段（可选，落点 #2）：缺省一律不产出键，保证既有 SKILL.md 序列化后零变化
+  const ext = pickExtFields(
+    {
+      version: fields.version,
+      source: fields.source,
+      priority: fields.priority,
+      triggers: fields.triggers,
+      appliesToTask: fields.appliestotask,
+      promotedFrom: fields.promotedfrom,
+    },
+    warn
+  );
   const content = body.replace(/^\r?\n+/, '').replace(/\s+$/, '');
-  return { skill: { id: dirId, name, description, enabled, order, tags, appliesTo, content }, warn, hasFm };
+  return { skill: { id: dirId, name, description, enabled, order, tags, appliesTo, ...ext, content }, warn, hasFm };
 }
 
 // appliesTo 归一化：省略 / 空 / all / * → 'all'；否则小写、去重、逗号连接的集合（如 'code,design'）
@@ -178,9 +191,49 @@ function normalizeAppliesTo(v) {
   return [...new Set(parts)].join(',');
 }
 
+// 扩展 front-matter 字段白名单（全部可选、缺省不写）：
+// version / source / priority / triggers / appliesToTask / promotedFrom
+// 注：草案中的 scope 与运行时 scope(core|private) 同名冲突（readSkillsDir/save/toggle 都以 scope 传运行域），
+// 按盘点报告 §3② 的「建议改名 appliesToTask」实现，避免保存时把 core/private 写进 front-matter。
+const EXT_KEYS = ['version', 'source', 'priority', 'triggers', 'appliesToTask', 'promotedFrom'];
+
+// 归一化扩展字段：只保留有效值，缺省/非法 → 不产出键（非法数字记 warn）
+function pickExtFields(obj, warn) {
+  const out = {};
+  const src = obj && typeof obj === 'object' ? obj : {};
+  const num = (key) => {
+    const v = src[key];
+    if (v === undefined || v === null || String(v).trim() === '') return undefined;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+    if (warn) warn.push(`${key} 值非法（${v}），已忽略`);
+    return undefined;
+  };
+  const str = (key) => {
+    const v = src[key];
+    return v === undefined || v === null ? '' : String(v).replace(/[\r\n]+/g, ' ').trim();
+  };
+  const version = num('version');
+  if (version !== undefined) out.version = version;
+  const source = str('source');
+  if (source) out.source = source;
+  const appliesToTask = str('appliesToTask').toLowerCase();
+  if (appliesToTask) out.appliesToTask = appliesToTask;
+  const priority = num('priority');
+  if (priority !== undefined) out.priority = priority;
+  let triggers = [];
+  if (Array.isArray(src.triggers)) triggers = src.triggers.map((x) => String(x).trim()).filter(Boolean);
+  else if (src.triggers !== undefined) triggers = parseTagsVal(src.triggers);
+  if (triggers.length) out.triggers = triggers;
+  const promotedFrom = str('promotedFrom');
+  if (promotedFrom) out.promotedFrom = promotedFrom;
+  return out;
+}
+
 function serializeSkill(skill) {
   const tags = Array.isArray(skill.tags) ? skill.tags : [];
   const appliesTo = normalizeAppliesTo(skill.appliesTo);
+  const ext = pickExtFields(skill);
   const lines = [
     '---',
     `id: ${skill.id}`,
@@ -192,6 +245,13 @@ function serializeSkill(skill) {
   ];
   // 仅在非 'all' 时写出 appliesTo，保持既有 skill 文件内容不变（avoid 无意义改写）
   if (appliesTo !== 'all') lines.push(`appliesTo: ${appliesTo}`);
+  // 扩展字段：仅在存在时写出（缺省不写，既有 SKILL.md 内容零变化）
+  if (ext.version !== undefined) lines.push(`version: ${ext.version}`);
+  if (ext.source) lines.push(`source: ${ext.source}`);
+  if (ext.appliesToTask) lines.push(`appliesToTask: ${ext.appliesToTask}`);
+  if (ext.priority !== undefined) lines.push(`priority: ${ext.priority}`);
+  if (ext.triggers) lines.push(`triggers: [${ext.triggers.map((t) => JSON.stringify(String(t))).join(', ')}]`);
+  if (ext.promotedFrom) lines.push(`promotedFrom: ${ext.promotedFrom}`);
   lines.push('---', '', skill.content || '');
   return lines.join('\n');
 }
@@ -207,6 +267,99 @@ function atomicWrite(file, text) {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   fs.writeFileSync(tmp, text, 'utf8');
   fs.renameSync(tmp, file);
+}
+
+// ===== frontmatter 元数据行级别的就地改写（P1-b / 落点 #4 专用，正文严格字节级保全）=====
+// 语义：只改/补 EXT_KEYS 白名单内的 YAML 元数据行（version / promotedFrom 等），
+// 闭合 `---` 及其后的全部正文按原字节输出；缺 frontmatter 一律拒绝（不猜、不补结构）。
+function splitFrontmatter(text) {
+  const src = String(text == null ? '' : text);
+  const rest = src.startsWith('\uFEFF') ? src.slice(1) : src;
+  const m = /^---[ \t]*(\r?\n)/.exec(rest);
+  if (!m) return null;
+  const nl = m[1];
+  const fmStart = m[0].length;
+  const re = /[^\r\n]*(?:\r?\n|$)/g;
+  re.lastIndex = fmStart;
+  let mm;
+  while ((mm = re.exec(rest))) {
+    if (mm[0] === '') break;
+    const line = mm[0].replace(/\r?\n$/, '');
+    if (/^---[ \t]*$/.test(line)) return { fmStart, closeStart: mm.index, fmText: rest.slice(fmStart, mm.index), nl };
+    if (!/\r?\n$/.test(mm[0])) break;
+  }
+  return { error: 'frontmatter 未闭合' };
+}
+
+function formatMetaLineValue(key, v) {
+  if (key === 'triggers') {
+    const list = Array.isArray(v) ? v : String(v == null ? '' : v).split(',').map((x) => x.trim()).filter(Boolean);
+    return `[${list.map((t) => JSON.stringify(String(t))).join(', ')}]`;
+  }
+  return String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim();
+}
+
+/**
+ * 只改/补 frontmatter 元数据行，正文原样保留。
+ * @param {string} text SKILL.md 原文
+ * @param {object} meta 只取 EXT_KEYS 内的键（其它键忽略）；空值 = 不写出
+ * @returns {{ok:boolean, changed?:boolean, text?:string, error?:string}}
+ */
+function applyFrontmatterMeta(text, meta) {
+  const parts = splitFrontmatter(text);
+  if (!parts) return { ok: false, error: '缺少 YAML frontmatter（拒绝改写）' };
+  if (parts.error) return { ok: false, error: parts.error };
+  const src = String(text == null ? '' : text);
+  const bom = src.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const rest = bom ? src.slice(1) : src;
+  const nl = parts.nl;
+  const rawLines = parts.fmText.length ? parts.fmText.split(/\r?\n/) : [];
+  if (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
+  const wanted = {};
+  for (const k of EXT_KEYS) {
+    if (!meta || meta[k] === undefined || meta[k] === null) continue;
+    const val = formatMetaLineValue(k, meta[k]);
+    if (val !== '') wanted[k.toLowerCase()] = { key: k, val }; // 空值 = 不写出（沿用「缺省不写」惯例）
+  }
+  if (!Object.keys(wanted).length) return { ok: true, changed: false, text: src };
+  const pending = new Map(Object.entries(wanted));
+  const lines = [];
+  let changed = false;
+  for (const line of rawLines) {
+    const m = /^([A-Za-z0-9_-]+)(\s*:\s*)(.*)$/.exec(line);
+    const key = m ? m[1].toLowerCase() : '';
+    if (m && pending.has(key)) {
+      const item = pending.get(key);
+      const next = `${m[1]}: ${item.val}`; // 保留原键名大小写，只改值
+      if (next !== line) changed = true;
+      lines.push(next);
+      pending.delete(key);
+      continue;
+    }
+    lines.push(line);
+  }
+  for (const [k, item] of pending) {
+    lines.push(`${item.key}: ${item.val}`); // 新增行用规范键名（与 skills.js serializeSkill 一致）
+    changed = true;
+  }
+  if (!changed) return { ok: true, changed: false, text: src };
+  const head = rest.slice(0, parts.fmStart);
+  const tail = rest.slice(parts.closeStart); // 闭合 `---` 及其后正文：原字节保留
+  const fmText = lines.length ? lines.map((l) => l + nl).join('') : '';
+  return { ok: true, changed: true, text: bom + head + fmText + tail };
+}
+
+/** 读 frontmatter 的键值（键小写、值未去引号；用于判断 version / promotedFrom 等元数据） */
+function readFrontmatterMeta(text) {
+  const parts = splitFrontmatter(text);
+  if (!parts || parts.error) return {};
+  const meta = {};
+  for (const line of parts.fmText.split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (!m) continue;
+    meta[m[1].toLowerCase()] = m[2].trim();
+  }
+  return meta;
 }
 
 function readSkillsDir(dir, scope, out, warn) {
@@ -487,7 +640,19 @@ function createSkills(options = {}) {
       }
     }
     const appliesTo = normalizeAppliesTo(appliesToRaw);
-    const normalized = { id, name, description, enabled, order, tags, appliesTo, content };
+    // 扩展字段（落点 #2）：SkillsCenter 表单不带这些字段 → 缺省时从磁盘旧文件继承，避免静默丢字段；
+    // 显式传空值可清除（key 存在即视为显式）
+    const ext = pickExtFields(skill);
+    try {
+      const prevFile = path.join(dir, oldId && oldId !== id ? oldId : id, SKILL_FILE);
+      if (fs.existsSync(prevFile)) {
+        const prevExt = pickExtFields(parseSkill(fs.readFileSync(prevFile, 'utf8'), oldId && oldId !== id ? oldId : id).skill);
+        for (const k of EXT_KEYS) if (!(k in skill) && prevExt[k] !== undefined) ext[k] = prevExt[k];
+      }
+    } catch {
+      /* ignore */
+    }
+    const normalized = { id, name, description, enabled, order, tags, appliesTo, ...ext, content };
     atomicWrite(path.join(dir, id, SKILL_FILE), serializeSkill(normalized));
     if (oldId && oldId !== id) {
       try {
@@ -617,6 +782,11 @@ module.exports = {
   classifyTaskType,
   skillMatchesTask,
   normalizeAppliesTo,
+  // frontmatter 元数据行改写（落点 #4 复用；只改 EXT_KEYS 白名单行，正文零改动）
+  EXT_KEYS,
+  splitFrontmatter,
+  readFrontmatterMeta,
+  applyFrontmatterMeta,
   list: (conductorId) => (instance ? instance.list(conductorId) : { core: [], private: [], warn: ['skills 尚未初始化'] }),
   get: (scope, conductorId, id) => (instance ? instance.get(scope, conductorId, id) : null),
   save: (payload) => {
