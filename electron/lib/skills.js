@@ -862,6 +862,8 @@ module.exports = {
   classifyTaskType,
   skillMatchesTask,
   normalizeAppliesTo,
+  // 登记表只读匹配（落点 #6：memory-store.taskTypesOf 复用同一口径，消除两链路不一致）
+  registryTypes,
   // 技能包选包打分（落点 #5 P2-b；纯函数）
   scoreSkill,
   // frontmatter 元数据行改写（落点 #4 复用；只改 EXT_KEYS 白名单行，正文零改动）

@@ -294,10 +294,20 @@ function extractEntities(text, runId) {
   return { runIds, files, symbols, sessions, errors };
 }
 
-function taskTypesOf(frag) {
+function taskTypesOf(frag, conductorDir) {
   try {
-    const { classifyTaskType } = require('./skills');
-    const cls = classifyTaskType({ title: (frag && frag.title) || '', prompt: (frag && frag.summary) || '' });
+    const { classifyTaskType, registryTypes } = require('./skills');
+    const title = (frag && frag.title) || '';
+    const summary = (frag && frag.summary) || '';
+    // 落点 #6：登记表优先，口径一致到登记表规则层（复用同一个 registryTypes：子集校验 + 未命中/读表异常返回 null）；
+    // 文本窗口仍受 summary 400 字限制（frag.summary 由 prompt.slice(0,400) 而来），
+    // 极端情况（登记词只出现在 prompt 第 400 字之后）仍可能与 renderForPrompt 不一致。
+    // 只读：不经 classifyTaskType（它会在 default-uncertain 时 recordUnmatched 写盘），故此处直接读登记表。
+    try {
+      const reg = registryTypes(conductorDir, `${title}\n${summary}`);
+      if (reg && Array.isArray(reg.types)) return reg.types;
+    } catch { /* 读表异常 → 回退内置启发式 */ }
+    const cls = classifyTaskType({ title, prompt: summary });
     return Array.isArray(cls && cls.types) ? cls.types : [];
   } catch { return []; }
 }
@@ -481,7 +491,7 @@ class MemoryStore {
       for (const list of [ent.runIds, ent.files, ent.symbols, ent.sessions]) {
         for (const e of (Array.isArray(list) ? list : [])) add(idx.byEntity, e, f.id);
       }
-      for (const t of taskTypesOf(f)) add(idx.byType, t, f.id);
+      for (const t of taskTypesOf(f, this.conductorDir)) add(idx.byType, t, f.id);
       for (const fp of (Array.isArray(ent.files) ? ent.files : [])) add(idx.byFile, fp, f.id);
       for (const s of errorKeysOf(f)) add(idx.byError, s, f.id);
     }
@@ -508,7 +518,7 @@ class MemoryStore {
     for (const k of (frag.keywords || [])) add(idx.byKeyword, k, frag.id);
     const ent = frag.entities || {};
     for (const list of [ent.runIds, ent.files, ent.symbols, ent.sessions]) for (const e of (list || [])) add(idx.byEntity, e, frag.id);
-    for (const t of taskTypesOf(frag)) add(idx.byType, t, frag.id);
+    for (const t of taskTypesOf(frag, this.conductorDir)) add(idx.byType, t, frag.id);
     for (const fp of (ent.files || [])) add(idx.byFile, fp, frag.id);
     for (const s of errorKeysOf(frag)) add(idx.byError, s, frag.id);
   }
@@ -871,7 +881,7 @@ class MemoryStore {
         if (tag && !inc(frag.keywords, tag) && !inc(frag.tags, tag)) continue;
         if (entity && !(inc(ent.runIds, entity) || inc(ent.files, entity) || inc(ent.symbols, entity) || inc(ent.sessions, entity) || inc(frag.keywords, entity))) continue;
         if (session && !inc(ent.sessions, session)) continue;
-        if (type && !inc(taskTypesOf(frag), type)) continue;
+        if (type && !inc(taskTypesOf(frag, this.conductorDir), type)) continue;
         if (file && !inc(ent.files, file)) continue;
         if (errorNorm && !inc(errorKeysOf(frag), errorNorm)) continue;
         if (minLevel != null && num(st.level, 1) < minLevel) continue;
@@ -1284,6 +1294,8 @@ module.exports = {
   errorSignature,
   extractEntities,
   extractKeywords,
+  // 任务类型（落点 #6：登记表优先 + 内置回退，memory-store 侧唯一口径，供 selftest 断言）
+  taskTypesOf,
   SCHEMA,
   INDEX_SCHEMA,
   LEVEL_FACTORS,
