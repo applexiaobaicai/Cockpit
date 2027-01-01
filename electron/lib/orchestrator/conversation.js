@@ -4,6 +4,7 @@
 const path = require('path');
 const memoryBridge = require('../memory-integration');
 const skills = require('../skills');
+const evolution = require('../evolution');
 const { swallow } = require('../log-swallow');
 
 // 上下文压缩（“舍远取近”，类似人类记忆）：
@@ -97,6 +98,14 @@ function buildModelContext(c, activationBlock = '') {
   }
   const sysParts = [sysBase];
   if (memText) sysParts.push(memText);
+  // P1-b（落点 #4）：进化摘要只读自 <conductorDir>/evolution/，无数据时返回 ''（既有注入零变化）
+  try {
+    const cid = c.id || this.conductorId;
+    const evolutionText = evolution.renderEvolutionHint(this.conductorDir(cid));
+    if (evolutionText) sysParts.push(evolutionText);
+  } catch {
+    /* 降级：无进化摘要 */
+  }
   if (skillsText) {
     sysParts.push('## Skills\n\n' + skillsText);
     // 共享 Skills 里提到的 bash/curl/read 是给下级任务的：Conductor 只有编排工具，明确覆盖避免模型调用未提供工具

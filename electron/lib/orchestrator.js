@@ -14,6 +14,7 @@ const usageParser = require('./usage');
 const skills = require('./skills');
 const memoryBridge = require('./memory-integration');
 const memoryStore = require('./memory-store');
+const evolution = require('./evolution');
 const agentTools = require('./agent-tools');
 const tools = require('./tools');
 const { sqlQuote } = require('./sql');
@@ -1886,6 +1887,9 @@ class Orchestrator extends EventEmitter {
     } catch {
       /* 降级：无激活块 */
     }
+    // P1-a（落点 #3）：用户纠正检测——与 EMPHASIS_KEYWORDS 并行的独立信号（不替换），同样**不并入** turnActivation
+    // （理由同上面 M3b 注释：同一碎片会重复注入）；命中即写 <conductorDir>/evolution/ 结构化事件供 #4 进化报告消费
+    evolution.recordCorrection(this.conductorDir(conductor.id), msg, { conductorId: conductor.id, turnId: runId });
     const settings = llm.getSettings();
     if (!settings) {
       this.activeTurns.delete(runId);
