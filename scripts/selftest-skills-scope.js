@@ -89,6 +89,7 @@ ok('forSubagent 但无 taskContext → 仍含 design-patterns（未改行为）'
 // W12 收尾（决策 1 = A）：dispatch 已外迁到 electron/lib/orchestrator/dispatch.js —— 源码断言改扫该文件（正则不变）
 const orchSrc = fs.readFileSync(path.join(ROOT, 'electron/lib/orchestrator/dispatch.js'), 'utf8');
 ok('orchestrator 下级任务注入处传 taskContext', /forSubagent:\s*true,[\s\S]{0,200}taskContext:\s*\{\s*title:\s*run\.title,\s*prompt:\s*run\.prompt,\s*project:\s*run\.project/.test(orchSrc));
+ok('落点 #6：dispatch 注入处把 conductorDir 放进 taskContext', /taskContext:\s*\{[^}]*\bconductorDir\b[^}]*\}/.test(orchSrc) && /taskContext:\s*\{[^}]*conductorDir:\s*this\.conductorDir\(cid\)/.test(orchSrc));
 
 // ---------- 3. parseSkill / serializeSkill / save / toggle 往返保留 appliesTo ----------
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-skills-scope-'));
@@ -135,6 +136,41 @@ const scoped = lib.createSkills({ coreDir });
 const pScopedDoc = scoped.renderForPrompt('c1', { forSubagent: true, taskContext: docCtx });
 const pScopedCode = scoped.renderForPrompt('c1', { forSubagent: true, taskContext: codeCtx });
 ok('临时 core（appliesTo all）文档任务也注入 → 与 skill 文件内容一致', pScopedDoc.includes('(demo-renamed)') && pScopedCode.includes('(demo-renamed)'));
+
+// ---------- 4. 登记表（落点 #6）：只影响任务类型判定，缺/坏/空一律回退内置（与现状逐字节一致） ----------
+const tt = require(path.join(ROOT, 'electron/lib/task-types.js'));
+const regDir = path.join(tmpRoot, 'registry');
+const regCode = { title: '实现记忆索引', prompt: '请实现 queryIndex 接口并修复报错，补充单测' };
+const regDoc = { title: '只读盘点：文档整理', prompt: '只读核对，输出报告与总结，不修改代码' };
+
+// 无登记表：既有结果逐字节一致（10 条分类断言见上；此处再钉死 reason 与 JSON 全等）
+const noRegCode = lib.classifyTaskType({ ...regCode, conductorDir: regDir });
+const noRegDoc = lib.classifyTaskType({ ...regDoc, conductorDir: regDir });
+eq('登记表：缺失时编程任务 JSON 与无 conductorDir 逐字节一致', noRegCode, lib.classifyTaskType(regCode));
+eq('登记表：缺失时文档任务 JSON 与无 conductorDir 逐字节一致', noRegDoc, lib.classifyTaskType(regDoc));
+
+// 写入登记表 zh:["盘点"] → {types:[]}（登记类型 none，属 code/design/all/none 子集）
+tt.writeTaskTypes(regDir, { schema: 1, types: { none: { label: '非编程', zh: ['盘点'], en: [] } }, seen: {} });
+const regDocHit = lib.classifyTaskType({ ...regDoc, conductorDir: regDir });
+eq('登记表：zh:["盘点"] 命中 → {types:[], reason:registry}', regDocHit, { types: [], reason: 'registry' });
+ok('登记表命中后 skillMatchesTask(code,design) 仍 false（appliesTo 语义不变）', lib.skillMatchesTask('code,design', { ...regDoc, conductorDir: regDir }) === false);
+ok('登记表未命中（编程任务）→ 结果不变', JSON.stringify(lib.classifyTaskType({ ...regCode, conductorDir: regDir })) === JSON.stringify(lib.classifyTaskType(regCode)));
+
+// 登记表损坏：仍回退内置
+fs.writeFileSync(path.join(regDir, 'task-types.json'), '{ not json', 'utf8');
+eq('登记表损坏：文档任务回退内置 negative（逐字节一致）', lib.classifyTaskType({ ...regDoc, conductorDir: regDir }), lib.classifyTaskType(regDoc));
+
+// 登记表含子集外类型（如 ops）→ 整体回退内置规则（语义安全 b）
+tt.writeTaskTypes(regDir, { schema: 1, types: { ops: { zh: ['盘点'] } }, seen: {} });
+eq('登记表含子集外类型 ops：即使命中词也回退内置（逐字节一致）', lib.classifyTaskType({ ...regDoc, conductorDir: regDir }), lib.classifyTaskType(regDoc));
+
+// conductorDir 为空/非字符串 → 等价现状
+eq('conductorDir 为空 → 逐字节一致', lib.classifyTaskType({ ...regDoc, conductorDir: '' }), lib.classifyTaskType(regDoc));
+
+// renderForPrompt 端到端：登记表命中不影响 appliesTo 过滤（design-patterns 仍被过滤掉）
+const pRegDoc = real.renderForPrompt('cond_test', { forSubagent: true, taskContext: { ...regDoc, conductorDir: regDir } });
+ok('登记表命中：design-patterns 仍不注入（与文档任务一致）', !pRegDoc.includes(DESIGN_HEADING) && hasAll7(pRegDoc));
+ok('登记表文件落在 tmpdir（断言仓库内无 task-types.json）', !fs.existsSync(path.join(ROOT, 'task-types.json')));
 
 // ---------- 收尾清理 ----------
 const beforeCleanup = fs.existsSync(tmpRoot);
