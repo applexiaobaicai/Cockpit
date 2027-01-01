@@ -12,13 +12,20 @@ contextBridge.exposeInMainWorld('devdeck', {
     patch: (partial) => ipcRenderer.invoke('store:patch', partial),
   },
   dialog: { pickFolder: () => ipcRenderer.invoke('dialog:pickFolder') },
-  ws: { scan: () => ipcRenderer.invoke('ws:scan') },
+  ws: {
+    scan: () => ipcRenderer.invoke('ws:scan'),
+    manifests: (dir) => ipcRenderer.invoke('ws:manifests', dir),
+    probe: (dir) => ipcRenderer.invoke('ws:probe', dir),
+  },
   agents: { list: () => ipcRenderer.invoke('agents:list') },
   project: {
     detail: (dir) => ipcRenderer.invoke('project:detail', dir),
     services: (dir) => ipcRenderer.invoke('project:services', dir),
     openTargets: (dir) => ipcRenderer.invoke('project:openTargets', dir),
     scripts: (dir) => ipcRenderer.invoke('project:scripts', dir),
+  },
+  manifest: {
+    run: (opts) => ipcRenderer.invoke('manifest:run', opts),
   },
   fe: {
     getConfig: (dir) => ipcRenderer.invoke('fe:getConfig', dir),

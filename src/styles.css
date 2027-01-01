@@ -49,6 +49,7 @@ body.resizing * { cursor: col-resize !important; }
 .badge.fs { background: #2f4a2f; color: #9fe0a0; }
 .badge.be { background: #4a3a2f; color: #e8c39e; }
 .badge.fe { background: #2f3d4a; color: #9ec8e8; }
+.badge.sc { background: #3d3a2f; color: #e0d49f; }
 .badge.branch { background: #3a2f4a; color: #d3b3ee; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-node.active .badge.branch { background: rgba(255,255,255,.22); color: #fff; }
 

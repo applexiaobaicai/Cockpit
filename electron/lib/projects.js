@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readJSON } = require('./fsutil');
+const projectManifest = require('./project-manifest');
 
 function exists(p) {
   try {
@@ -96,6 +97,8 @@ function findBackendDir(dir) {
 }
 
 function detectProject(dir) {
+  // 清单型（脚本型）项目：根目录有 cockpit.project.json 即算项目，不看 git / package.json
+  if (projectManifest.hasManifest(dir)) return projectManifest.detectManifestProject(dir);
   const pkgPath = path.join(dir, 'package.json');
   const pkg = readJSON(pkgPath);
   const frontendDir = findFrontendDir(dir);
@@ -226,6 +229,39 @@ function listOpenTargets(dir) {
   return out.slice(0, 30);
 }
 
+// 二层清单子项目探测的防爆上限：只探一层目录的直接子目录，不递归更下层。
+const NESTED_MAX_CHILDREN = 50; // 每个一层目录最多检查的子目录数
+const NESTED_TOTAL_BUDGET = 200; // 一次 scanRoot 内二层探测的总检查预算
+const NESTED_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'run', 'cache', 'tmp', 'logs', 'coverage']);
+
+// 一层目录自身不是项目时，探它的直接子目录里带 cockpit.project.json 清单的项目。
+// 识别/解析沿用 detectProject → project-manifest（不另造解析），命中预算上限只留痕不报错。
+function scanNestedManifests(dir, budget) {
+  const out = [];
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  let checked = 0;
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    if (e.name.startsWith('.') || NESTED_SKIP_DIRS.has(e.name)) continue;
+    if (checked >= NESTED_MAX_CHILDREN || budget.left <= 0) {
+      budget.truncated += 1;
+      break;
+    }
+    checked += 1;
+    budget.left -= 1;
+    const child = path.join(dir, e.name);
+    if (!projectManifest.hasManifest(child)) continue;
+    const p = detectProject(child);
+    if (p) out.push(p);
+  }
+  return out;
+}
+
 function scanRoot(root) {
   let entries = [];
   try {
@@ -234,11 +270,19 @@ function scanRoot(root) {
     return [];
   }
   const projects = [];
+  const nestedBudget = { left: NESTED_TOTAL_BUDGET, truncated: 0 };
   for (const e of entries) {
     if (!e.isDirectory()) continue;
     if (e.name.startsWith('.') || e.name === 'node_modules') continue;
-    const p = detectProject(path.join(root, e.name));
+    const dir = path.join(root, e.name);
+    const p = detectProject(dir);
     if (p) projects.push(p);
+    else for (const q of scanNestedManifests(dir, nestedBudget)) projects.push(q);
+  }
+  if (nestedBudget.truncated > 0) {
+    console.warn(
+      `[ws:scan] ${root} 二层清单探测达到上限（总预算 ${NESTED_TOTAL_BUDGET} / 单目录 ${NESTED_MAX_CHILDREN}），已跳过 ${nestedBudget.truncated} 个一层目录`,
+    );
   }
   return projects;
 }
@@ -248,6 +292,76 @@ function scanRoots(roots) {
   for (const root of roots) {
     out.push({ root, projects: scanRoot(root) });
   }
+  return out;
+}
+
+/* ---------------- 目录级聚合扫描（任意目录 → 该子树下所有清单型项目） ---------------- */
+
+// 递归深度上限（dir 自身算 0 层，最多再往下 3 层）、跳过重型/运行期目录、
+// 单次检查条目与命中条目都有上限；超限只置 truncated 标记，不抛错。
+const AGG_MAX_DEPTH = 3;
+const AGG_MAX_ENTRIES = 2000;
+const AGG_MAX_ITEMS = 50;
+const AGG_SKIP_DIRS = new Set([
+  '.git', 'node_modules', 'vendor', 'logs', 'mysql-data', 'tmp', 'run', 'runtime', 'conf',
+  'dist', 'build', 'cache', 'coverage', 'target', 'out',
+]);
+
+// 广度优先找 dir 自身及其子目录里的 cockpit.project.json（自身排第一组）。
+// 识别/解析沿用 detectProject → project-manifest；每项带 manifestDir（真实清单目录）。
+function scanManifestsUnder(dir) {
+  const started = Date.now();
+  const base = String(dir || '').trim();
+  const out = { dir: base, items: [], scanned: 0, truncated: false, elapsedMs: 0, error: null };
+  if (!base || !path.isAbsolute(base)) {
+    out.error = '路径必须是绝对路径';
+    out.elapsedMs = Date.now() - started;
+    return out;
+  }
+  let st = null;
+  try {
+    st = fs.statSync(base);
+  } catch {
+    /* 目录不存在 */
+  }
+  if (!st || !st.isDirectory()) {
+    out.error = '目录不存在';
+    out.elapsedMs = Date.now() - started;
+    return out;
+  }
+  const queue = [{ dir: base, depth: 0 }];
+  for (let i = 0; i < queue.length; i += 1) {
+    const cur = queue[i];
+    if (projectManifest.hasManifest(cur.dir)) {
+      const p = detectProject(cur.dir);
+      if (p) {
+        if (out.items.length >= AGG_MAX_ITEMS) {
+          out.truncated = true;
+          break;
+        }
+        // manifestDir=真实清单目录；services/actions 是 manifestServices/manifestActions 的同值别名
+        out.items.push({ ...p, manifestDir: cur.dir, services: p.manifestServices || [], actions: p.manifestActions || [] });
+      }
+    }
+    if (cur.depth >= AGG_MAX_DEPTH) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cur.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      if (e.name.startsWith('.') || AGG_SKIP_DIRS.has(e.name)) continue;
+      if (out.scanned >= AGG_MAX_ENTRIES) {
+        out.truncated = true;
+        break;
+      }
+      out.scanned += 1;
+      queue.push({ dir: path.join(cur.dir, e.name), depth: cur.depth + 1 });
+    }
+  }
+  out.elapsedMs = Date.now() - started;
   return out;
 }
 
@@ -690,6 +804,7 @@ function listScripts(dir, maxDepth = 5, maxFiles = 300) {
 module.exports = {
   scanRoots,
   scanRoot,
+  scanManifestsUnder,
   detectProject,
   listOpenTargets,
   readFrontendConfig,

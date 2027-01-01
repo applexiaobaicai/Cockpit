@@ -8,6 +8,7 @@ interface DevdeckApi {
   ws: any;
   agents: any;
   project: any;
+  manifest: any;
   fe: any;
   be: any;
   proc: any;

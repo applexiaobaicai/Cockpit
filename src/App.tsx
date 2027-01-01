@@ -30,6 +30,7 @@ export default function App() {
   const [scan, setScan] = useState<any[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
+  const [agg, setAgg] = useState<any>(null);
   const [tab, setTab] = useState('overview');
   const [fileTabs, setFileTabs] = useState<{ path: string; name: string }[]>([]);
   const [mainView, setMainView] = useState<'project' | 'conductor' | 'plugins' | 'skills'>('project');
@@ -295,6 +296,7 @@ export default function App() {
     // 快速连续切换工程时，只应用最后一次选择的结果，避免旧请求把 detail/config 覆盖回来
     const seq = ++selectSeqRef.current;
     setSelected(dir);
+    setAgg(null);
     setMainView('project');
     setTab('overview');
     setLogTarget(null); // 日志页签也要跟着切，否则显示上一个工程的服务日志
@@ -374,6 +376,27 @@ export default function App() {
       if (seq === beSeqRef.current) failToast(toast, '读取后端配置', e);
     } finally {
       if (seq === beSeqRef.current) setBeLoading(false);
+    }
+  };
+
+  // 左树点任意目录：自身就是工程（含二层清单型项目）时走原 selectProject（ManifestPanel 不回归），
+  // 否则在右侧展示「该目录 + 子树」的清单聚合视图（含空态）。
+  const selectDir = async (dir: string) => {
+    if (projectMap[dir]) return selectProject(dir);
+    const seq = ++selectSeqRef.current;
+    setSelected(dir);
+    setMainView('project');
+    setTab('overview');
+    setDetail(null);
+    setAgg(null);
+    setLogTarget(null);
+    try {
+      const r = await api().ws.probe(dir);
+      if (seq !== selectSeqRef.current) return;
+      setAgg(r);
+    } catch (e: any) {
+      if (seq !== selectSeqRef.current) return;
+      setAgg({ dir, manifests: [], probes: [], scanned: 0, truncated: false, elapsedMs: 0, error: (e && e.message) || String(e) });
     }
   };
 
@@ -864,7 +887,7 @@ export default function App() {
             branches={branches}
             selected={selected}
             version={treeVersion}
-            onSelect={selectProject}
+            onSelect={selectDir}
             onOpenFile={openFile}
             onSwitchBranch={(dir: string) => setBranchModal(dir)}
             onRefresh={refreshTree}
@@ -879,8 +902,8 @@ export default function App() {
       <main className="main">
         <div className="topbar">
           <div style={{ overflow: 'hidden', minWidth: 0 }}>
-            <div className="title">{mainView === 'conductor' ? '总控台 · 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || 'Cockpit')}</div>
-            <div className="path">{mainView === 'conductor' ? '多个工作并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 启用/停用与面板' : mainView === 'skills' ? '核心与工作私有 skills · SKILL.md 注入提示词' : (detail?.dir || '选择一个工程开始')}</div>
+            <div className="title">{mainView === 'conductor' ? '总控台 · 工作台' : mainView === 'plugins' ? '插件中心' : mainView === 'skills' ? 'Skills 中心' : (detail?.name || (agg ? (agg.dir || '').replace(/^.*\//, '') : 'Cockpit'))}</div>
+            <div className="path">{mainView === 'conductor' ? '多个工作并行会话：派发、调度、回调、总结' : mainView === 'plugins' ? '可插拔扩展 · 启用/停用与面板' : mainView === 'skills' ? '核心与工作私有 skills · SKILL.md 注入提示词' : (detail?.dir || agg?.dir || '选择一个工程开始')}</div>
           </div>
           <div className="spacer" />
           {detail && (
@@ -955,7 +978,7 @@ export default function App() {
             </Suspense>
           )}
 
-          {mainView === 'project' && !detail && !tab.startsWith('file:') && <div className="empty">从左侧选择一个工程</div>}
+          {mainView === 'project' && !detail && !agg && !tab.startsWith('file:') && <div className="empty">从左侧选择一个工程</div>}
 
           {mainView === 'project' && tab.startsWith('file:') && (
             <Suspense fallback={<div className="muted" style={{ padding: 16 }}>加载文件…</div>}>
@@ -967,6 +990,7 @@ export default function App() {
             mainView={mainView}
             tab={tab}
             detail={detail}
+            agg={agg}
             selected={selected}
             toast={toast}
             procs={procs}

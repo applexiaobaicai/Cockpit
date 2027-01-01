@@ -7,6 +7,8 @@ const os = require('os');
 const store = require('./lib/store');
 const { readJSON } = require('./lib/fsutil');
 const projects = require('./lib/projects');
+const projectManifest = require('./lib/project-manifest');
+const envProbe = require('./lib/env-probe');
 const procs = require('./lib/procs');
 const tools = require('./lib/tools');
 const tunnel = require('./lib/tunnel');
@@ -201,6 +203,8 @@ function findJar(dir) {
 function servicesFor(p) {
   const list = [];
   if (!p) return list;
+  // 清单型（脚本型）项目：服务完全由 cockpit.project.json 声明（端口优先取 portFile 实际值）
+  if (p.manifest) return p.manifestServices || [];
   if (p.frontendDir) {
     const fe = p.frontendDir;
     const pkg = readJSON(path.join(fe, 'package.json')) || {};
@@ -244,10 +248,20 @@ function projectDetail(dir) {
   if (!p) return null;
   return {
     ...p,
-    services: applySavedPorts(dir, servicesFor(p)),
+    // 清单型项目的端口来自清单（portFile 实读 / 固定 port），不套用面板里保存过的端口
+    services: p.manifest ? servicesFor(p) : applySavedPorts(dir, servicesFor(p)),
     frontendConfig: p.frontendDir ? projects.readFrontendConfig(p.frontendDir) : null,
     backendProfiles: p.backendDir ? projects.listBackendProfiles(p.backendDir) : null,
   };
+}
+
+/**
+ * 清单型（脚本型）项目的 start / stop / status：都在「跑清单里声明的脚本」。
+ * 这类命令通常是启动/停止外部守护进程后自己退出，所以不走 procs 托管。
+ * 状态约定：status 命令退出码 0 = 运行中，非 0 = 未运行。
+ */
+function manifestRun({ dir, key, action } = {}) {
+  return projectManifest.runServiceAction(dir, key, action);
 }
 
 function wire() {
@@ -271,8 +285,11 @@ function wire() {
   });
 
   h('ws:scan', () => projects.scanRoots(store.read().roots));
+  h('ws:manifests', (dir) => projects.scanManifestsUnder(dir));
+  h('ws:probe', (dir) => envProbe.probeDir(dir));
   h('project:detail', (dir) => projectDetail(dir));
   h('project:services', (dir) => servicesFor(projects.detectProject(dir)));
+  h('manifest:run', (opts) => manifestRun(opts));
   h('project:openTargets', (dir) => projects.listOpenTargets(dir));
   h('project:scripts', (dir) => projects.listScripts(dir));
 

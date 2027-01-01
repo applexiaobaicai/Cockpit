@@ -87,7 +87,7 @@ export default function FileTree({ roots, projectMap, branches, selected, versio
           title={dir}
           onClick={() => {
             setSelPath(dir);
-            if (projectMap[dir]) onSelect(dir);
+            onSelect(dir);
           }}
           onDoubleClick={() => toggle(dir)}
           onContextMenu={(e) => onContextMenu(e, { path: dir, isDir: true, isRoot })}
@@ -116,8 +116,8 @@ export default function FileTree({ roots, projectMap, branches, selected, versio
             </span>
           )}
           {projectMap[dir] && (
-            <span className={'badge ' + (projectMap[dir].type === 'fullstack' ? 'fs' : projectMap[dir].type === 'backend' ? 'be' : 'fe')}>
-              {projectMap[dir].type === 'fullstack' ? '全栈' : projectMap[dir].type === 'backend' ? '后端' : '前端'}
+            <span className={'badge ' + (projectMap[dir].type === 'fullstack' ? 'fs' : projectMap[dir].type === 'backend' ? 'be' : projectMap[dir].type === 'script' ? 'sc' : 'fe')}>
+              {projectMap[dir].type === 'fullstack' ? '全栈' : projectMap[dir].type === 'backend' ? '后端' : projectMap[dir].type === 'script' ? '脚本' : '前端'}
             </span>
           )}
           {isRoot && (

@@ -1,4 +1,5 @@
 import ScriptsPanel from './ScriptsPanel';
+import ManifestPanel from './ManifestPanel';
 import { PortBadge } from './AppModals';
 
 const api = () => window.devdeck;
@@ -7,6 +8,7 @@ interface Props {
   mainView: string;
   tab: string;
   detail: any;
+  agg: any;
   selected: string | null;
   toast: (msg: string, err?: boolean) => void;
   procs: any[];
@@ -67,7 +69,7 @@ interface Props {
 }
 
 export default function ProjectTabContent({
-  mainView, tab, detail, selected, toast,
+  mainView, tab, detail, agg, selected, toast,
   procs, logs, logTarget, feConfig, feServerEnv, beProfiles, beFile, beVals, beLoading,
   branches, checks, tunnels, tunnelForm, lanIPs, authHas, ports, reloadToken, portTick,
   beBuildBusy, beCleanBusy, beBuildRunning, beCleanRunning,
@@ -78,9 +80,113 @@ export default function ProjectTabContent({
   buildAndRestartBackend, cleanBackend, doSystemCheck, loadBeProfile, saveFeServerEnv,
   saveFeField, saveBeField, savePort, addProfile, delProfile, delEnv, clean, startTunnel,
 }: Props) {
+  // 探测到的启停 / 状态脚本：在系统终端里真实执行（与 ManifestPanel 的交互型动作同一通道）
+  const runScript = async (cwd: string, command: string, name?: string) => {
+    try {
+      const r: any = await api().tools.openTerminalRun(cwd, command);
+      if (r && r.code !== 0) toast(`打开终端失败：${name || command}（退出码 ${r.code}）`, true);
+    } catch (e: any) {
+      toast(`打开终端失败：${(e && e.message) || e}`, true);
+    }
+  };
+
+  // 该探测分组对应的目录已经是清单项目时，动作只由上方 ManifestPanel 渲染，这里不再重复出按钮
+  const dupManifestActions = (g: any) => !!agg && Array.isArray(agg.manifests) && agg.manifests.some((m: any) => m.manifestDir === g.dir);
+
   return (
     <>
-      {mainView === 'project' && detail && tab === 'overview' && (
+      {mainView === 'project' && detail && tab === 'overview' && detail.manifest && (
+        <ManifestPanel detail={detail} toast={toast} />
+      )}
+
+      {/* 目录聚合视图：点的目录自身不是工程时，展示该目录及子目录里实测到的配置与服务 */}
+      {mainView === 'project' && !detail && tab === 'overview' && agg && (
+        <>
+          {agg.manifests.map((it: any) => (
+            <div key={it.manifestDir}>
+              <div className="muted mono" style={{ padding: '6px 2px' }}>{it.name} · {it.manifestDir}</div>
+              <ManifestPanel detail={it} toast={toast} />
+            </div>
+          ))}
+
+          {agg.probes.map((g: any) => (
+            <div className="card" key={g.dir}>
+              <h3>
+                {g.name}
+                <span className="muted mono" style={{ marginLeft: 8 }}>{g.rel === '.' ? g.dir : g.rel}</span>
+              </h3>
+              {g.configs.length > 0 && (
+                <>
+                  <div className="muted">配置</div>
+                  {g.configs.map((c: any, i: number) => (
+                    <div className="row" key={'c' + i}>
+                      <span className="muted" style={{ width: 190 }}>{c.key}</span>
+                      <span title={c.value} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 380 }}>{c.value}</span>
+                      <span className="muted mono" title={c.evidence}>{c.evidence}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+              {g.services.length > 0 && (
+                <>
+                  <div className="muted">服务</div>
+                  {g.services.map((s: any, i: number) => (
+                    <div className="row" key={'s' + i}>
+                      <span
+                        className={'dot ' + (s.listening === true ? 'run' : 'stop')}
+                        title={s.listening === true ? '端口正在监听' : s.listening === false ? '端口未监听' : '端口状态未探测'}
+                      />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 280 }}>{s.name}</span>
+                      <span className="mono">{s.port != null ? ':' + s.port : '端口未声明'}</span>
+                      <span className="muted">
+                        {s.listening === true
+                          ? `监听中${s.listenProc ? '（' + s.listenProc + (s.listenPid ? ' ' + s.listenPid : '') + '）' : ''}`
+                          : s.listening === false
+                            ? '未监听'
+                            : '未探测'}
+                      </span>
+                      <span className="muted mono" title={s.evidence}>{s.evidence}</span>
+                      {!dupManifestActions(g) && g.actions.length === 0 && <span className="muted">只读展示（无可执行动作）</span>}
+                    </div>
+                  ))}
+                </>
+              )}
+              {!dupManifestActions(g) && g.actions.length > 0 && (
+                <>
+                  <div className="muted">脚本（在终端运行）</div>
+                  {g.actions.map((a: any, i: number) => (
+                    <div className="row" key={'a' + i}>
+                      <span>{a.label} · {a.name}</span>
+                      <span className="muted mono" title={a.evidence}>{a.evidence}</span>
+                      <button className="btn small" onClick={() => runScript(a.cwd, a.command, a.name)}>在终端打开</button>
+                    </div>
+                  ))}
+                </>
+              )}
+              {!dupManifestActions(g) && g.services.length === 0 && g.actions.length === 0 && (
+                <div className="muted">只读展示 · 无可执行动作</div>
+              )}
+            </div>
+          ))}
+
+          {agg.manifests.length === 0 && agg.probes.length === 0 && (
+            <div className="card">
+              <h3>该目录下未探测到服务或配置</h3>
+              <div className="muted">
+                已扫描 <span className="mono">{agg.dir}</span> 及其子目录（最多 3 层），没有找到可识别的配置或服务（Dockerfile、web 服务器配置、数据库配置、.env、启停脚本等）。
+              </div>
+            </div>
+          )}
+
+          <div className="muted" style={{ padding: '6px 2px' }}>
+            目录扫描：{agg.dir} · 服务/配置分组 {agg.probes.length} 个 · 工程面板 {agg.manifests.length} 个 · 检查 {agg.scanned} 个子目录 · 耗时 {agg.elapsedMs}ms
+            {agg.truncated ? '（已达扫描上限，结果可能不完整）' : ''}
+            {agg.error ? ` · ${agg.error}` : ''}
+          </div>
+        </>
+      )}
+
+      {mainView === 'project' && detail && tab === 'overview' && !detail.manifest && (
         <>
           <div className="card">
             <h3>服务</h3>
