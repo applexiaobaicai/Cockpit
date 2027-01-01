@@ -4,7 +4,7 @@
  * 纯 Node（CommonJS），不 require electron；只做“存储层 + 纯函数”，不做编排集成（orchestrator 由 T2/T3 接入）。
  *
  * 落盘路径（严格按文档 §2.1）：
- *   <conductorDir>/memory/index.json          索引 schema:2 {byTaskId, byParent, byProject, byKeyword, byEntity}
+ *   <conductorDir>/memory/index.json          索引 schema:3 {byTaskId, byParent, byProject, byKeyword, byEntity, byType, byFile, byError}
  *   <conductorDir>/memory/fragments/frag_<runId>.json   任务记忆碎片（schema:2）
  *   <conductorDir>/memory/hits.jsonl          检索/激活/强调 审计（每行一条 JSON）
  *   <conductorDir>/memory.json                长期记忆（T2 负责读写；本模块 consolidate() 只做纯融合计算，不写该文件）
@@ -33,7 +33,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const SCHEMA = 2;
+const SCHEMA = 2;          // 碎片 schema（保持 2，旧碎片兼容）
+const INDEX_SCHEMA = 3;    // index.json schema（#8：2→3）
 
 // L1..L5 等级系数（文档 §3.2）
 const LEVEL_FACTORS = [1, 1.7, 2.9, 5.0, 8.5];
@@ -65,7 +66,7 @@ const DEFAULT_OPTS = {
   matchWeights: { runId: 3.0, project: 2.0, keyword: 1.5, content: 1.0 },
 };
 
-const INDEX_KEYS = ['byTaskId', 'byParent', 'byProject', 'byKeyword', 'byEntity'];
+const INDEX_KEYS = ['byTaskId', 'byParent', 'byProject', 'byKeyword', 'byEntity', 'byType', 'byFile', 'byError'];
 
 function clamp(n, lo, hi) { n = Number(n); if (!Number.isFinite(n)) n = lo; return Math.min(hi, Math.max(lo, n)); }
 function round(n, dp) { const p = Math.pow(10, dp == null ? 6 : dp); return Math.round(Number(n) * p) / p; }
@@ -187,12 +188,13 @@ function atomicWrite(file, text) {
 }
 
 function emptyIndex() {
-  return { schema: SCHEMA, byTaskId: {}, byParent: {}, byProject: {}, byKeyword: {}, byEntity: {} };
+  return { schema: INDEX_SCHEMA, byTaskId: {}, byParent: {}, byProject: {}, byKeyword: {}, byEntity: {}, byType: {}, byFile: {}, byError: {} };
 }
 
+/** 校验 index.json 是否满足当前 INDEX_SCHEMA(=3) 及全部 INDEX_KEYS；旧 schema(≤2) 或缺键返回 false，由 load() 自动触发 rebuildIndex() 重建为 schema 3，读查询期则退回 scan，不抛错 */
 function isValidIndex(idx) {
   if (!idx || typeof idx !== 'object') return false;
-  if (idx.schema !== SCHEMA) return false;
+  if (idx.schema !== INDEX_SCHEMA) return false;
   for (const k of INDEX_KEYS) {
     const v = idx[k];
     if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
@@ -228,14 +230,91 @@ function extractKeywords(text, extra) {
   return uniq(out.concat(extra || [])).slice(0, 24);
 }
 
-/** 实体抽取：runId / 文件路径 / 符号 / 会话ID */
+/** 错误签名（#8）：归一化 error 首行/栈顶帧 → 稳定可索引串；无输入返回 '' */
+function normalizeErrorText(line) {
+  return String(line || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\[error\]\s*/i, '')
+    .replace(/[A-Za-z]:\\[^\s():]+|\/[^\s():]+/g, (m) => { const p = m.split(/[\\/]/).filter(Boolean); return p.length ? p[p.length - 1] : m; })
+    .replace(/run_[A-Za-z0-9_]+/g, 'run_#')
+    .replace(/ses_[A-Za-z0-9_]+/g, 'ses_#')
+    .replace(/frag_[A-Za-z0-9_]+/g, 'frag_#')
+    .replace(/0x[0-9a-fA-F]+/g, '#')
+    .replace(/\b\d+(?:\.\d+)?\b/g, '#')
+    .trim();
+}
+
+function errorSignature(text) {
+  const lines = String(text == null ? '' : text).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const msg = lines.find((l) => !/^at\s/.test(l)) || lines[0];
+  const frame = lines.find((l) => /^at\s/.test(l)) || '';
+  const a = normalizeErrorText(msg);
+  if (!a) return '';
+  const b = frame ? normalizeErrorText(frame) : '';
+  return (b ? `${a} @ ${b}` : a).slice(0, 160);
+}
+
+function looksLikeErrorLine(line) {
+  return /^\[error\]\s*\S/i.test(line)
+    || /^(?:Uncaught\s+)?[A-Z][A-Za-z0-9_$.]*(?:Error|Exception)\b/.test(line)
+    || /(?:^|[\s:])[A-Z][A-Za-z0-9_$.]*(?:Error|Exception)\s*:/.test(line);
+}
+
+function extractErrorSignatures(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length && out.length < 8; i++) {
+    const L = lines[i].trim();
+    if (!L || !looksLikeErrorLine(L)) continue;
+    let block = L;
+    for (let j = i + 1; j < Math.min(lines.length, i + 8); j++) {
+      const N = lines[j].trim();
+      if (!N) break;
+      if (/^at\s/.test(N)) { block += `\n${N}`; break; }
+      break;
+    }
+    const sig = errorSignature(block);
+    if (sig && !out.includes(sig)) out.push(sig);
+  }
+  return out;
+}
+
+/** 实体抽取：runId / 文件路径 / 符号 / 会话ID / 错误签名 */
 function extractEntities(text, runId) {
   const src = String(text || '');
   const runIds = uniq([].concat(runId || [], src.match(/run_[A-Za-z0-9_]+/g) || []));
   const files = uniq(src.match(/[\w./@\-]+\.(?:js|jsx|ts|tsx|vue|json|md|css|scss|html|yml|yaml|py|go|java|rs|sql)\b/g) || []).slice(0, 24);
   const symbols = uniq(src.match(/\b[A-Z][A-Za-z0-9]{3,}(?:[A-Z][A-Za-z0-9]+)*\b/g) || []).slice(0, 24);
   const sessions = uniq(src.match(/ses_[A-Za-z0-9_]+/g) || []);
-  return { runIds, files, symbols, sessions };
+  const errors = extractErrorSignatures(src);
+  return { runIds, files, symbols, sessions, errors };
+}
+
+function taskTypesOf(frag) {
+  try {
+    const { classifyTaskType } = require('./skills');
+    const cls = classifyTaskType({ title: (frag && frag.title) || '', prompt: (frag && frag.summary) || '' });
+    return Array.isArray(cls && cls.types) ? cls.types : [];
+  } catch { return []; }
+}
+
+function errorKeysOf(frag) {
+  const ent = (frag && frag.entities) || {};
+  const base = Array.isArray(ent.errors) ? ent.errors.slice() : [];
+  if (frag && frag.error) {
+    const sig = errorSignature(frag.error);
+    if (sig) base.push(sig);
+  }
+  const out = [];
+  for (const s of base) {
+    if (!s) continue;
+    out.push(s);
+    const at = s.indexOf(' @ ');
+    if (at > 0) out.push(s.slice(0, at));
+  }
+  return uniq(out);
 }
 
 /** 从 prompt/contextSlice 确定性抽取事实（约束/目标/决策/未决） */
@@ -400,6 +479,9 @@ class MemoryStore {
       for (const list of [ent.runIds, ent.files, ent.symbols, ent.sessions]) {
         for (const e of (Array.isArray(list) ? list : [])) add(idx.byEntity, e, f.id);
       }
+      for (const t of taskTypesOf(f)) add(idx.byType, t, f.id);
+      for (const fp of (Array.isArray(ent.files) ? ent.files : [])) add(idx.byFile, fp, f.id);
+      for (const s of errorKeysOf(f)) add(idx.byError, s, f.id);
     }
     this.index = idx;
     this.persistIndex();
@@ -408,7 +490,7 @@ class MemoryStore {
   }
 
   persistIndex() {
-    this.index.schema = SCHEMA;
+    this.index.schema = INDEX_SCHEMA;
     atomicWrite(this.indexFile, JSON.stringify(this.index, null, 2));
     return this.index;
   }
@@ -424,17 +506,24 @@ class MemoryStore {
     for (const k of (frag.keywords || [])) add(idx.byKeyword, k, frag.id);
     const ent = frag.entities || {};
     for (const list of [ent.runIds, ent.files, ent.symbols, ent.sessions]) for (const e of (list || [])) add(idx.byEntity, e, frag.id);
+    for (const t of taskTypesOf(frag)) add(idx.byType, t, frag.id);
+    for (const fp of (ent.files || [])) add(idx.byFile, fp, frag.id);
+    for (const s of errorKeysOf(frag)) add(idx.byError, s, frag.id);
   }
 
   _indexRemove(frag) {
     const idx = this.index;
     if (idx.byTaskId[frag.taskId] === frag.id) delete idx.byTaskId[frag.taskId];
-    const rm = (map, key, id) => { if (!map[key]) return; map[key] = map[key].filter((x) => x !== id); if (!map[key].length) delete map[key]; };
+    const rm = (map, key, id) => { if (!map || !map[key]) return; map[key] = map[key].filter((x) => x !== id); if (!map[key].length) delete map[key]; };
+    const rmAll = (map, id) => { if (!map) return; for (const k of Object.keys(map)) rm(map, k, id); };
     if (frag.parentTaskId) rm(idx.byParent, frag.parentTaskId, frag.id);
     if (frag.project) rm(idx.byProject, frag.project, frag.id);
     for (const k of (frag.keywords || [])) rm(idx.byKeyword, k, frag.id);
     const ent = frag.entities || {};
     for (const list of [ent.runIds, ent.files, ent.symbols, ent.sessions]) for (const e of (list || [])) rm(idx.byEntity, e, frag.id);
+    for (const fp of (ent.files || [])) rm(idx.byFile, fp, frag.id);
+    rmAll(idx.byType, frag.id);
+    rmAll(idx.byError, frag.id);
   }
 
   _fragmentFile(id) { return path.join(this.fragmentsDir, `${id}.json`); }
@@ -696,6 +785,9 @@ class MemoryStore {
    *   session?: string,                 // entities.sessions（ses_xxx）
    *   tag?: string | keyword?: string,  // byKeyword（碎片 keywords）
    *   project?: string,                 // byProject
+   *   type?: string,                    // byType（任务类型，如 code / design）
+   *   file?: string,                    // byFile（entities.files）
+   *   error?: string,                   // byError（错误签名：归一化首行/栈顶帧）
    *   level?: number,                   // 最低等级（stats.level >= level）
    *   since?: number|string, until?: number|string, // 时间窗口（stats.lastHitAt ?? stats.updatedAt，ms 或可解析时间串）
    *   text?: string,                    // 可选：用 cueMatchScore 打分（score 字段，0 分剔除）
@@ -720,6 +812,10 @@ class MemoryStore {
     const session = S(o.session);
     const tag = S(o.tag != null ? o.tag : o.keyword);
     const project = S(o.project);
+    const type = S(o.type);
+    const file = S(o.file);
+    const errorRaw = S(o.error);
+    const errorNorm = errorRaw ? (errorSignature(errorRaw) || errorRaw) : '';
     const text = S(o.text != null ? o.text : o.query);
     const minLevel = o.level != null && Number.isFinite(Number(o.level)) ? Math.round(Number(o.level)) : null;
     const since = when(o.since);
@@ -749,6 +845,9 @@ class MemoryStore {
         if (tag) dims.push(asArr(lower(idx.byKeyword, tag)));
         if (entity) dims.push(asArr(lower(idx.byEntity, entity)));
         if (session) dims.push(asArr(lower(idx.byEntity, session)));
+        if (type) dims.push(asArr(lower(idx.byType, type)));
+        if (file) dims.push(asArr(lower(idx.byFile, file)));
+        if (errorNorm) dims.push(asArr(lower(idx.byError, errorNorm)));
         if (dims.length) {
           cand = new Set(dims[0].map(String));
           for (let i = 1; i < dims.length; i++) {
@@ -770,6 +869,9 @@ class MemoryStore {
         if (tag && !inc(frag.keywords, tag) && !inc(frag.tags, tag)) continue;
         if (entity && !(inc(ent.runIds, entity) || inc(ent.files, entity) || inc(ent.symbols, entity) || inc(ent.sessions, entity) || inc(frag.keywords, entity))) continue;
         if (session && !inc(ent.sessions, session)) continue;
+        if (type && !inc(taskTypesOf(frag), type)) continue;
+        if (file && !inc(ent.files, file)) continue;
+        if (errorNorm && !inc(errorKeysOf(frag), errorNorm)) continue;
         if (minLevel != null && num(st.level, 1) < minLevel) continue;
         const t = num(st.lastHitAt != null ? st.lastHitAt : st.updatedAt, 0);
         if (since != null && t < since) continue;
@@ -1120,7 +1222,7 @@ class MemoryStore {
       corrupt: this.corruptCount,
       hitsLines: this.hitsLines,
       totalHits,
-      index: { byTaskId: count(idx.byTaskId), byParent: count(idx.byParent), byProject: count(idx.byProject), byKeyword: count(idx.byKeyword), byEntity: count(idx.byEntity) },
+      index: { byTaskId: count(idx.byTaskId), byParent: count(idx.byParent), byProject: count(idx.byProject), byKeyword: count(idx.byKeyword), byEntity: count(idx.byEntity), byType: count(idx.byType), byFile: count(idx.byFile), byError: count(idx.byError) },
       lru: this.lru.slice(),
       // M5c-1：写回合并/flush 观测（additive）
       dirty: this.dirty.size,
@@ -1154,7 +1256,10 @@ module.exports = {
   normalizeWeights,
   recencyDecay,
   cueMatchScore,
+  errorSignature,
+  extractEntities,
   SCHEMA,
+  INDEX_SCHEMA,
   LEVEL_FACTORS,
   HALF_LIFE,
   DEFAULT_OPTS,

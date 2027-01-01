@@ -91,7 +91,7 @@ ok('index.json 落盘', fs.existsSync(path.join(memoryDir, 'index.json')));
 ok('hits.jsonl 落盘', fs.existsSync(path.join(memoryDir, 'hits.jsonl')));
 ok('未创建/改动 memory.json（长期记忆由 T2 负责）', !fs.existsSync(path.join(conductorDir, 'memory.json')));
 const idxDisk = JSON.parse(fs.readFileSync(path.join(memoryDir, 'index.json'), 'utf8'));
-eq('index.schema = 2', idxDisk.schema, 2);
+eq('index.schema = 3', idxDisk.schema, 3);
 eq('byTaskId 命中', idxDisk.byTaskId.run_a1, 'frag_run_a1');
 ok('byProject 命中', (idxDisk.byProject[PROJECT_A] || []).includes('frag_run_a1'));
 ok('byKeyword 命中（关键词来自标题/prompt）', Object.keys(idxDisk.byKeyword).length > 0 && Object.values(idxDisk.byKeyword).some((ids) => ids.includes('frag_run_a1')));
@@ -145,9 +145,10 @@ const store3 = new MemoryStore(conductorDir, conductorId);
 store3.init();
 ok('删除 index.json 后 load 自动重建文件', fs.existsSync(indexPath));
 const rebuilt1 = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
-ok('重建索引五种索引齐全', rebuilt1.schema === 2 && rebuilt1.byTaskId.run_a1 === 'frag_run_a1' && rebuilt1.byTaskId.run_b1 === 'frag_run_b1' && rebuilt1.byTaskId.run_c1 === 'frag_run_c1'
+ok('重建索引八种索引齐全', rebuilt1.schema === 3 && rebuilt1.byTaskId.run_a1 === 'frag_run_a1' && rebuilt1.byTaskId.run_b1 === 'frag_run_b1' && rebuilt1.byTaskId.run_c1 === 'frag_run_c1'
   && (rebuilt1.byParent.run_a1 || []).includes('frag_run_b1') && (rebuilt1.byProject[PROJECT_A] || []).length === 2
-  && Object.keys(rebuilt1.byKeyword).length > 0 && Object.keys(rebuilt1.byEntity).length > 0);
+  && Object.keys(rebuilt1.byKeyword).length > 0 && Object.keys(rebuilt1.byEntity).length > 0
+  && rebuilt1.byType && rebuilt1.byFile && rebuilt1.byError);
 
 fs.writeFileSync(indexPath, '{ this is not json ', 'utf8');
 const store4 = new MemoryStore(conductorDir, conductorId);
