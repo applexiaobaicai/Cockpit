@@ -150,6 +150,75 @@ try {
   ok('7) 空白变化边界：不抛错', edgeOk);
   ok('7) 空白变化后结果仍正确（code = 1 条）', q3 && q3.total === 1, `total=${q3 && q3.total}`);
 
+  // ================= C. F2 重建失败退避（不放大 IO）=================
+  const f2id = 'cond_f2';
+  const f2dir = path.join(tmpRoot, 'f2', f2id);
+  const stF = new MemoryStore(f2dir, f2id);
+  stF.init();
+  stF.createTaskFragment({ id: 'run_f2' }, { title: '只读盘点：x', prompt: 'p' });
+  tt.writeTaskTypes(f2dir, { schema: 1, types: { code: { zh: ['盘点'] } }, seen: {} });
+  const origPersistF = stF.persistIndex.bind(stF);
+  stF.persistIndex = function patchedPersist() { throw new Error('模拟 index.json 不可写'); };
+  let f2Tries = 0;
+  const origRebuildF = stF.rebuildIndex.bind(stF);
+  stF.rebuildIndex = function patchedRebuild(...args) { f2Tries += 1; return origRebuildF(...args); };
+  let f2ShapeOk = true;
+  let f2Threw = false;
+  for (let i = 0; i < 8; i += 1) {
+    try {
+      const r = stF.queryIndex({ type: 'code' });
+      if (Object.keys(r).sort().join(',') !== 'by,fragments,total') f2ShapeOk = false;
+    } catch { f2Threw = true; }
+  }
+  ok('F2-a) 重建失败时连续 8 次 queryIndex 触发的 rebuildIndex 次数 ≤ 1（不每次重试）', f2Tries <= 1, `tries=${f2Tries}`);
+  ok('F2-a) 8 次均不抛且返回形状不变（fragments/total/by）', !f2Threw && f2ShapeOk);
+  ok('F2-a) 失败签名已记录（进入退避）', stF._byTypeRebuildFailedSig !== null, `sig=${stF._byTypeRebuildFailedSig}`);
+  // F2-b：退避窗口过期后允许再试一次
+  const f2Before = f2Tries;
+  stF._byTypeRebuildFailedAt = Date.now() - 6000; // 令窗口过期（> 5000ms）
+  stF.queryIndex({ type: 'code' });
+  ok('F2-b) 退避窗口过期后允许再试一次（tries +1）', f2Tries === f2Before + 1, `before=${f2Before} after=${f2Tries}`);
+  // F2-c：显式 rebuildIndex() 不受退避影响
+  stF.persistIndex = origPersistF; // 恢复可写，使显式重建能成功
+  stF._byTypeRebuildFailedAt = Date.now(); // 仍处退避窗口内
+  const f2cBefore = f2Tries;
+  let f2cOk = true;
+  try { stF.rebuildIndex(); } catch { f2cOk = false; }
+  ok('F2-c) 显式 rebuildIndex() 不受退避影响（成功且 tries +1）', f2cOk && f2Tries === f2cBefore + 1, `ok=${f2cOk} tries=${f2Tries}`);
+  ok('F2-c) 显式重建后登记表签名已记录（非 null）', stF._byTypeRegistrySig !== null, `sig=${stF._byTypeRegistrySig}`);
+
+  // ================= D. F3 writeTaskTypes 后同 mtime+size 立即可读新值 =================
+  const f3dir = path.join(tmpRoot, 'f3', 'cond');
+  const f3File = tt.taskTypesFile(f3dir);
+  tt.writeTaskTypes(f3dir, { schema: 1, types: { code: { zh: ['AA'] } }, seen: {} });
+  fs.utimesSync(f3File, new Date(FIXED_MS), new Date(FIXED_MS));
+  tt.readTaskTypes(f3dir); // 先让缓存记录旧值
+  const f3s1 = fs.statSync(f3File);
+  tt.writeTaskTypes(f3dir, { schema: 1, types: { code: { zh: ['BB'] } }, seen: {} }); // 同长度覆盖
+  fs.utimesSync(f3File, new Date(FIXED_MS), new Date(FIXED_MS)); // 强制同 mtime
+  const f3s2 = fs.statSync(f3File);
+  ok('F3) 前置：写入前后 mtime+size 完全相同（覆盖窗口场景）', f3s1.mtimeMs === f3s2.mtimeMs && f3s1.size === f3s2.size, `${f3s1.mtimeMs}/${f3s1.size} vs ${f3s2.mtimeMs}/${f3s2.size}`);
+  ok('F3) writeTaskTypes 后立即可读到新内容（同 mtime+size 不读旧缓存）', tt.readTaskTypes(f3dir).data.types.code.zh[0] === 'BB', JSON.stringify(tt.readTaskTypes(f3dir).data.types));
+
+  // ================= E. F4 load() 复用 disk index 时补记签名 =================
+  const f4id = 'cond_f4';
+  const f4dir = path.join(tmpRoot, 'f4', f4id);
+  const p1 = new MemoryStore(f4dir, f4id);
+  p1.init();
+  p1.createTaskFragment({ id: 'run_f4' }, { title: '只读盘点：x', prompt: 'p' });
+  tt.writeTaskTypes(f4dir, { schema: 1, types: { code: { zh: ['盘点'] } }, seen: {} });
+  p1.rebuildIndex(); // 使 disk index 与登记表签名一致
+  const p2 = new MemoryStore(f4dir, f4id);
+  p2.init();
+  ok('F4) load() 后 _byTypeRegistrySig 非 null 且与当前登记表签名一致', p2._byTypeRegistrySig !== null && p2._byTypeRegistrySig === p2._registrySig(), `sig=${p2._byTypeRegistrySig}`);
+  let f4Rebuilds = 0;
+  const origRebuildP2 = p2.rebuildIndex.bind(p2);
+  p2.rebuildIndex = function patchedP2(...args) { f4Rebuilds += 1; return origRebuildP2(...args); };
+  const f4q = p2.queryIndex({ type: 'code' });
+  p2.rebuildIndex = origRebuildP2;
+  ok('F4) load() 后首次查询不额外触发重建（计数 0）', f4Rebuilds === 0, `rebuilds=${f4Rebuilds}`);
+  ok('F4) load() 后查询结果正确（code = 1 条）', f4q.total === 1, `total=${f4q.total}`);
+
   // 收尾断言：无残留 tmp、未污染真实数据
   ok('B) 原子写无残留 *.tmp', fs.readdirSync(path.join(cdir, 'memory')).every((n) => !n.includes('.tmp')));
   ok('全程使用 os.tmpdir()（未触碰 ~/.cockpit）', tmpRoot.startsWith(os.tmpdir()) && !tmpRoot.startsWith(path.join(os.homedir(), '.cockpit')));

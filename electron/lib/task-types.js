@@ -85,6 +85,7 @@ function writeTaskTypes(conductorDir, data) {
   if (!file || !data || typeof data !== 'object') return false;
   try {
     writeAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
+    readCache.delete(path.resolve(file)); // 写盘成功即主动失效缓存，消除「同毫秒 + 同长度覆盖读到旧值」窗口
     return true;
   } catch {
     return false;

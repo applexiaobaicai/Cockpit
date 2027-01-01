@@ -38,6 +38,7 @@ const taskTypes = require('./task-types');
 
 const SCHEMA = 2;          // 碎片 schema（保持 2，旧碎片兼容）
 const INDEX_SCHEMA = 3;    // index.json schema（#8：2→3）
+const BYTYPE_REBUILD_BACKOFF_MS = 5000; // byType 重建失败后的退避窗口（同签名窗口内不重试）
 
 // L1..L5 等级系数（文档 §3.2）
 const LEVEL_FACTORS = [1, 1.7, 2.9, 5.0, 8.5];
@@ -417,6 +418,8 @@ class MemoryStore {
     // queryIndex 走索引前比对，签名变化则重建，避免登记表事后变更导致 byType/queryIndex({type}) 返回陈旧结果。
     this._byTypeRegistrySig = null;
     this._rebuilding = false;     // re-entrancy 保护：rebuildIndex 内部会调 taskTypesOf → 读登记表
+    this._byTypeRebuildFailedSig = null; // 上次重建失败的登记表签名（退避判定用）
+    this._byTypeRebuildFailedAt = 0;     // 上次重建失败时间戳；窗口内同签名不再重试（仅时间戳比较，无定时器）
   }
 
   // ---- 生命周期 ----
@@ -463,6 +466,7 @@ class MemoryStore {
     this._loaded = true;
     this.loadCount += 1;
     this.revision += 1; // 重载（含外部改动）后推进修订号，让上层缓存（激活块/检索）失效
+    this._byTypeRegistrySig = this._registrySig(); // 复用 disk index 时也补记签名，内存 byType 自身可信
     return this;
   }
 
@@ -529,11 +533,17 @@ class MemoryStore {
       return; // 签名读取失败 → 不重建，按现有结果返回
     }
     if (sig === this._byTypeRegistrySig) return;
+    // 退避：上次重建失败且登记表签名未变 → 窗口内不再重试，避免每次查询都重建并尝试写盘
+    if (sig === this._byTypeRebuildFailedSig && Date.now() - this._byTypeRebuildFailedAt < BYTYPE_REBUILD_BACKOFF_MS) return;
     this._rebuilding = true;
     try {
       this.rebuildIndex();
+      this._byTypeRebuildFailedSig = null;
+      this._byTypeRebuildFailedAt = 0;
     } catch {
-      /* 重建失败 → 保留现有索引，不抛错 */
+      /* 重建失败 → 保留现有索引，记录失败签名进入退避窗口，不抛错 */
+      this._byTypeRebuildFailedSig = sig;
+      this._byTypeRebuildFailedAt = Date.now();
     } finally {
       this._rebuilding = false;
     }
@@ -826,6 +836,7 @@ class MemoryStore {
   }
 
   // ---- 索引查询（M3a：只读，不写盘、不改状态、不写 hits.jsonl）----
+  // 例外：登记表（task-types.json）签名变更时会重建索引并落盘（persistIndex + revision+1），其余情况不写盘、不改状态。
 
   /**
    * 只读索引查询。
@@ -845,6 +856,7 @@ class MemoryStore {
    * }
    * 返回 { fragments: [{ id, taskId, title, project, level, hitCount, lastHitAt, updatedAt, score? }], total, by }
    * index.json 缺失/损坏/与碎片不一致时退回扫描内存中的 fragments（纯内存，不写 index.json），不抛错。
+   * 例外：登记表签名变更会重建索引并落盘（persistIndex + revision+1）；其余情况如上述不写盘、不改状态。
    */
   queryIndex(query) {
     const o = query && typeof query === 'object' ? query : {};
