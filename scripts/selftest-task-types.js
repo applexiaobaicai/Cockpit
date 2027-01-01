@@ -118,9 +118,72 @@ const blocked = path.join(ROOT, 'package.json');
 const clsBlocked = lib.classifyTaskType({ title: '处理一下这个', prompt: '看看这个事项', conductorDir: blocked });
 eq('⑤ 写盘失败：分类结果仍正确（不抛、仍 default-uncertain）', clsBlocked, { types: ['code', 'design'], reason: 'default-uncertain', uncertain: true });
 
+// ---------- ⑥ memory-store.taskTypesOf / byType 接入登记表（消除两链路不一致） ----------
+const memoryStore = require(path.join(ROOT, 'electron/lib/memory-store.js'));
+const regRoot = path.join(tmpRoot, 'reg');
+const regFile = tt.taskTypesFile(regRoot);
+const memFrag = { id: 'frag_run_demo1', taskId: 'run_demo1', title: '只读盘点：文档整理', summary: '只读核对，输出报告与总结' };
+
+// 基线：无登记表 → 内置启发式（negative → []）
+const baseTypes = memoryStore.taskTypesOf(memFrag, regRoot);
+eq('⑥ 前置基线：无登记表 → 内置启发式结果（[]）', baseTypes, []);
+
+// ① 登记命中：写入签名 types:["code","design"] → taskTypesOf 返回该 types，byType 统计随之变化
+const regBefore = { schema: 1, types: { code: { zh: ['盘点'] }, design: { zh: ['报告'] } }, seen: {} };
+tt.writeTaskTypes(regRoot, regBefore);
+eq('① 登记命中 → taskTypesOf 返回登记的 types ["code","design"]', memoryStore.taskTypesOf(memFrag, regRoot), ['code', 'design']);
+
+// byType 随之变化：用真实 MemoryStore 建碎片 + 重建索引
+const memDir = path.join(tmpRoot, 'mem', 'cond_z');
+const store = new memoryStore.MemoryStore(memDir, 'cond_z');
+store.init();
+// 把登记表写到 store 自己的 conductorDir，让 byType 走登记分支
+tt.writeTaskTypes(memDir, regBefore);
+store.createTaskFragment({ id: 'run_demo2' }, { title: memFrag.title, prompt: memFrag.summary });
+const byTypeReg = (store.index && store.index.byType) || {};
+ok('① byType 统计随登记而变（code 维度含该碎片）', Array.isArray(byTypeReg.code) && byTypeReg.code.includes('frag_run_demo2'), JSON.stringify(byTypeReg));
+
+// ② 未命中：未登记签名 → 与内置启发式逐字节相同
+tt.writeTaskTypes(regRoot, { schema: 1, types: { design: { zh: ['架构设计'] } }, seen: {} });
+const unRegFrag = { title: '实现接口并修复报错', summary: '补单测' };
+eq('② 未命中签名 → 与内置启发式返回值全等', memoryStore.taskTypesOf(unRegFrag, regRoot), memoryStore.taskTypesOf(unRegFrag));
+ok('② 未命中签名 → 与内置启发式逐字节相同（JSON 序列化对比）', JSON.stringify(memoryStore.taskTypesOf(unRegFrag, regRoot)) === JSON.stringify(memoryStore.taskTypesOf(unRegFrag)));
+
+// ③ 非法 types（["foo"]）→ 回退内置，不抛
+tt.writeTaskTypes(regRoot, { schema: 1, types: { foo: { zh: ['盘点'] } }, seen: {} });
+let illegalOk = true;
+let illegalVal = null;
+try { illegalVal = memoryStore.taskTypesOf(memFrag, regRoot); } catch { illegalOk = false; }
+ok('③ 非法 types(["foo"]) → 不抛', illegalOk);
+eq('③ 非法 types → 回退内置启发式结果（[]）', illegalVal, baseTypes);
+
+// ④ 无 conductorDir / 目录不存在 → 回退内置；目录前后对拍无变化、无新文件
+const ghostDir = path.join(tmpRoot, 'ghost', 'cond_ghost');
+ok('④ 目录不存在时不创建（前置断言）', !fs.existsSync(ghostDir));
+eq('④ 无 conductorDir → 回退内置启发式结果', memoryStore.taskTypesOf(memFrag), baseTypes);
+eq('④ 目录不存在 → 回退内置启发式结果', memoryStore.taskTypesOf(memFrag, ghostDir), baseTypes);
+ok('④ 目录前后对拍无变化、无新文件（读表不建目录）', !fs.existsSync(ghostDir));
+
+// ⑤ 登记表文件损坏（非法 JSON）→ 回退内置，不抛
+fs.writeFileSync(regFile, '{ broken json', 'utf8');
+let brokenOk = true;
+let brokenVal = null;
+try { brokenVal = memoryStore.taskTypesOf(memFrag, regRoot); } catch { brokenOk = false; }
+ok('⑤ 登记表损坏 → 不抛', brokenOk);
+eq('⑤ 登记表损坏 → 回退内置启发式结果', brokenVal, baseTypes);
+
+// ⑥ 本任务全程只读：登记表文件字节前后不变
+tt.writeTaskTypes(regRoot, regBefore);
+const bytesBefore = fs.readFileSync(regFile);
+memoryStore.taskTypesOf(memFrag, regRoot);
+memoryStore.taskTypesOf({ title: '看看这个事项', summary: '处理一下' }, regRoot);
+const bytesAfter = fs.readFileSync(regFile);
+ok('⑥ 全程只读：登记表文件字节前后一致', bytesBefore.equals(bytesAfter), `${bytesBefore.length}B vs ${bytesAfter.length}B`);
+
 // ---------- 收尾清理 ----------
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 ok('③ 临时目录已清理', !fs.existsSync(tmpRoot));
+ok('仓库内仍无 task-types.json（全程未写仓库）', !fs.existsSync(path.join(ROOT, 'task-types.json')));
 
 if (summary()) {
   console.log('FAIL');
